@@ -6,6 +6,7 @@ import re
 import time
 
 from .__main__ import connect, state_path
+from .backup import GUARD_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_version (
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS task_reminder (
 """
 
 def init(db):
-    db.executescript(SCHEMA)
+    db.executescript(SCHEMA+";"+GUARD_SCHEMA)
 
 @contextmanager
 def transaction(db):
@@ -105,6 +106,8 @@ def claim(db, task_id, revision, now):
     No network call here. A crash after the reservation leaves it unknown.
     """
     with transaction(db):
+        if db.execute("SELECT 1 FROM recovery_guard").fetchone():
+            return None
         q = db.execute("""SELECT * FROM task_reminder WHERE task_id=? AND revision=?""",
                        (task_id, revision)).fetchone()
         if not q or q["state"] != "preview":
@@ -179,3 +182,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     main()
+
