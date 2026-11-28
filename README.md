@@ -2,6 +2,17 @@
 
 单用户、CLI 优先的个人助理项目。项目可以长期运行，但每次模型任务只读自己需要的上下文；模型不是持久状态，也不负责发通知。
 
+### 新会话上下文
+
+由调用者选项目。先为一个事实登记项目内别名，再用自然语言提问：
+
+    python -m assistant_cli remember demo fact 产出时间 上午生成 synthetic-owner
+    python -m assistant_cli remember demo alias 产出时间 "早报|日报" synthetic-owner
+    python -m assistant_cli context demo "现在几点能看到早报？"
+    python -m assistant_cli context demo "改之前几点？" --focus 产出时间 --prior
+
+输出有证据 ID、来源和生效时间，默认不超过 2400 字节（不计行尾）。历史问题需要提供已知事实或时间，查不到返回 no_evidence。别名是明确配置的检索词，不是自动语义推断；没有接入模型。
+
 ### 当前版本
 
 Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 服务不受影响。第一版提供项目决定和偏好的版本化记忆、证据登记、发送前二次检查和本地预览队列。

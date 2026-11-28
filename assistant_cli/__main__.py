@@ -8,6 +8,8 @@ from pathlib import Path
 import sqlite3
 import time
 
+from .context import build_context, encode
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memory(
  id INTEGER PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
@@ -201,6 +203,11 @@ def main(argv=None):
         s.add_argument(attr)
     s.add_argument("expires",type=int,help="Unix time in seconds")
     r=sub.add_parser("review"); r.add_argument("topic")
+    c=sub.add_parser("context",help="build a bounded packet of project evidence")
+    c.add_argument("scope"); c.add_argument("query")
+    c.add_argument("--focus"); c.add_argument("--as-of",type=int)
+    c.add_argument("--prior",action="store_true")
+    c.add_argument("--max-bytes",type=int,default=2400)
     sub.add_parser("outbox")
     v=sub.add_parser("review-due")
     v.add_argument("--limit",type=int,choices=range(1,101),default=20)
@@ -211,6 +218,13 @@ def main(argv=None):
         elif command=="recall":
             as_of=a.pop("as_of")
             result=recall(db,now=now if as_of is None else as_of,**a)
+        elif command=="context":
+            try:
+                result=build_context(db,now=now,**a)
+            except ValueError as exc:
+                p.error(str(exc))
+            print(encode(result))
+            return
         elif command=="forget":
             result={"deleted_versions":forget(db,**a)}
         elif command=="signal":
