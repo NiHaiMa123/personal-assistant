@@ -1,0 +1,30 @@
+# Task follow-up previews
+
+A reminder is not proof that a purchase renewed or that a task was completed.
+Task revisions keep an operator-supplied deadline, its source and confidence,
+the useful action window, and the owner's completion status separate. A future
+scheduler should treat calendar wakes as prompts to query current state, not as
+reminders in themselves.
+
+- `python -m assistant_cli.tasks set <id> --title ... --due ... --opens ...
+  --closes ... --evidence reported --source ... --expected 0` adds a task.
+  Times are UTC Unix seconds. Use the current revision instead of zero to edit.
+  For a date-only report, choose a conservative action window and preserve the
+  original wording in the source; don't present the internal cutoff as a
+  provider-confirmed time.
+- `python -m assistant_cli.tasks show <id>` shows the latest version.
+- `python -m assistant_cli.tasks history <id>` shows task revisions and their reminder states.
+- `python -m assistant_cli.tasks preview` re-reads the current database and
+  prints only items still inside their action window. It does not send anything.
+- `python -m assistant_cli.tasks close <id> --status done --expected <revision>`
+  records completion. Use `canceled` to stop regardless of outcome.
+
+A successful local reserve means only that one worker may try the send. A
+provider acceptance is not phone receipt or task completion. Ambiguous results
+are held indefinitely instead of retried, even across edits, until reconciled.
+A previous acceptance suppresses retries for the same underlying deadline even
+when the wording or source changes. A replacement deadline may create a fresh
+reminder. Any future sender must re-read just before claiming, use a short
+request timeout, and preserve the claim on restart. An external send cannot be
+atomic with a concurrent task update, so it must not start long after its claim.
+No live scheduler, network sender or model is wired to this module.
