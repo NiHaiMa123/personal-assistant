@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -9,13 +9,14 @@ from assistant_cli.devin_canary import SyntheticCLI, catalog_json
 from assistant_cli.swe_gate import FREE_UNTIL, MODEL_ID, may_infer
 
 
+@unittest.skipUnless(os.name == 'posix', 'CLI service runs on POSIX')
 class DevinCanaryTests(unittest.TestCase):
     def setUp(self):
         self.now = FREE_UNTIL-3600
         self.commands=[]
         self.version="devin 3000.15.14"
         self.stdout='{"evidence_id":17}'
-        self.row={"id":MODEL_ID,"cost_tier":"Free","cost_summary":None}
+        self.row={"model_uid":MODEL_ID,"cost_tier":"Free","cost_summary":None}
 
     def evaluate(self):
         @contextmanager
@@ -25,7 +26,7 @@ class DevinCanaryTests(unittest.TestCase):
                 if argv==["--version"]:
                     return self.version
                 if argv[:2]==["models","list"]:
-                    return json.dumps({"models":[self.row]})
+                    return json.dumps({"families":[{"family_uid":"swe-2","variants":[self.row]}]})
                 return self.stdout
             yield invoke, Path("/tmp/synthetic-config.json")
         probe=SyntheticCLI("/tmp/fake-devin",clock=lambda:self.now)
@@ -62,5 +63,5 @@ class DevinCanaryTests(unittest.TestCase):
         self.assertEqual(len(self.commands),1)
         with self.assertRaises(ValueError):
             catalog_json('{"models":[],"models":[]}', self.now)
-        self.assertFalse(may_infer(catalog_json('[{"id":"swe-2-high","cost_tier":"Free","fast_mode":true}]',
+        self.assertFalse(may_infer(catalog_json('{"families":[{"family_uid":"swe-2","variants":[{"model_uid":"swe-2-high","cost_tier":"Free","fast_mode":true}]}]}',
                                              self.now),self.now))

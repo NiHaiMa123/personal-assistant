@@ -33,23 +33,22 @@ def catalog_json(raw, observed_at):
             obj[key] = value
         return obj
     doc = json.loads(raw, object_pairs_hook=unique)
-    rows = doc.get("models") if isinstance(doc, dict) else doc
-    if not isinstance(rows, list) or len(rows) > 500 or any(not isinstance(r, dict) for r in rows):
+    families = doc.get("families") if isinstance(doc, dict) else None
+    if not isinstance(families, list) or len(families) > 500:
         raise ValueError("unrecognized model catalog")
     result = []
-    for row in rows:
-        names = {row[k] for k in ("id","model_id") if k in row and isinstance(row[k],str)}
-        if MODEL_ID not in names:
-            continue
-        if names != {MODEL_ID}:
-            raise ValueError("ambiguous model identity")
-        if "cost_tier" not in row:
-            raise ValueError("missing model cost")
-        # This known, exact ID is the ordinary non-lightning variant. A
-        # contradictory explicit speed field always blocks it.
-        fast = row.get("fast_mode", False)
-        family = row.get("family", "swe-2")
-        result.append(ModelEntry(MODEL_ID, family, row["cost_tier"], fast, row.get("cost_summary")))
+    for family in families:
+        if not isinstance(family, dict) or not isinstance(family.get("variants"), list):
+            raise ValueError("unrecognized model family")
+        for row in family["variants"]:
+            if not isinstance(row, dict) or not isinstance(row.get("model_uid"), str):
+                raise ValueError("unrecognized model variant")
+            if row["model_uid"] != MODEL_ID:
+                continue
+            if "cost_tier" not in row or family.get("family_uid") != "swe-2":
+                raise ValueError("unverified model identity or cost")
+            result.append(ModelEntry(MODEL_ID, family["family_uid"], row["cost_tier"],
+                                     row.get("fast_mode", False), row.get("cost_summary")))
     return Catalog(observed_at, tuple(result))
 
 
@@ -73,7 +72,7 @@ class SyntheticCLI:
                 done = subprocess.run([str(self.binary),*args],cwd=work,env=env,
                                       stdin=subprocess.DEVNULL,capture_output=True,
                                       timeout=timeout,check=False)
-                if done.returncode or len(done.stdout) > 131072:
+                if done.returncode or len(done.stdout) > (1024*1024 if args[:2] == ["models","list"] else 131072):
                     raise RuntimeError("CLI failed or output was oversized")
                 return done.stdout.decode("utf-8",errors="strict")
             yield run, config
