@@ -32,3 +32,7 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 事项已经处理可用 remember watch feedback <topic> done synthetic-owner 标记。review-due 可批量生成本地预览；它本身不是调度器。记忆的 scope 是单用户的项目筛选，不是多租户安全边界。remember 只用于所有者明确选择保存的内容；外部网页只能经来源适配器成为证据，不能自行写偏好或订阅。不要在命令行参数里输入密码或敏感信息，shell 历史可能保存参数。
 
 运行数据库在项目之外（Windows 的 LOCALAPPDATA，Linux 的 XDG_STATE_HOME 或 ~/.local/state）。不要上传数据库、日志、位置、聊天记录、备份或凭证。当前忘记命令删除当前数据库里的所有版本，旧的外部备份仍须单独处理。见 [设计与验收清单](docs/architecture.md)。
+
+## 开发进度
+
+[需求清单与实际验收进度](docs/progress.md)（开发分支）。
