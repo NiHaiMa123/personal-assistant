@@ -1,0 +1,21 @@
+[Unit]
+Description=Deliver the fresh daily digest to the bound QQ owner
+Wants=network-online.target
+After=network-online.target pa-qq-publish.service
+ConditionPathExists=/var/lib/pa-qq/owner
+ConditionPathExists=/etc/pa-qq/credentials.json
+
+[Service]
+Type=oneshot
+User=pa-qq
+Group=pa-qq
+LoadCredential=config:/etc/pa-qq/credentials.json
+ExecStart=/opt/personal-assistant/qq-venv/bin/python /opt/personal-assistant/qq-digest-send.py
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pa-qq
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=30s
+UMask=0077
+MemoryMax=128M
