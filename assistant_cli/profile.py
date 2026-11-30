@@ -1,8 +1,9 @@
 """Topic-scoped personal profile. The profile uses its own versioned memory DB."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
+from secrets import token_hex
 import time
 from uuid import uuid4
 
@@ -15,14 +16,20 @@ ATTRIBUTES = ("interest", "preference", "habit", "knowledge_boundary")
 STATES = ("confirmed", "candidate")
 
 
-def _review_schema(db):
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS profile_review (
-            candidate INTEGER PRIMARY KEY, prior INTEGER, token TEXT NOT NULL UNIQUE);
-        CREATE TRIGGER IF NOT EXISTS forget_profile_review AFTER DELETE ON memory BEGIN
+@contextmanager
+def _review_transaction(db):
+    db.execute("BEGIN IMMEDIATE")
+    with db:
+        db.execute("""CREATE TABLE IF NOT EXISTS profile_review (
+            candidate INTEGER PRIMARY KEY, prior INTEGER, token TEXT NOT NULL UNIQUE,
+            session_key TEXT, deadline INTEGER)""")
+        if "session_key" not in {r[1] for r in db.execute("PRAGMA table_info(profile_review)")}:
+            db.execute("ALTER TABLE profile_review ADD COLUMN session_key TEXT")
+            db.execute("ALTER TABLE profile_review ADD COLUMN deadline INTEGER")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS forget_profile_review AFTER DELETE ON memory BEGIN
             DELETE FROM profile_review WHERE candidate=old.id OR prior=old.id;
-        END;
-    """)
+            END""")
+        yield
 
 
 def _current(db, scope, topic, attribute, status, now):
@@ -32,35 +39,49 @@ def _current(db, scope, topic, attribute, status, now):
         (scope, topic, f"{status}.{attribute}", now, now)).fetchone()
 
 
-def examine(db, *, scope, topic, attribute, now):
-    _review_schema(db)
-    db.execute("BEGIN IMMEDIATE")
-    with db:
+def examine(db, *, scope, topic, attribute, now=None, session_key=None, proposed=None):
+    with _review_transaction(db):
+        if now is None:
+            now = int(time.time())
         if on_recovery_hold(db):
             return {"status": "recovery_hold"}
+        if proposed is not None:
+            if (not session_key or attribute not in ATTRIBUTES or not scope.strip() or not topic.strip()
+                    or not proposed.strip() or len(proposed) > 160 or not proposed.isprintable()):
+                raise ValueError("invalid owner proposal")
+            write_memory_version(db, scope, f"candidate.{attribute}", topic, proposed,
+                                 "本人单聊提议", now, None)
         candidate = _current(db, scope, topic, attribute, "candidate", now)
         if candidate is None:
             return {"status": "no_candidate"}
         prior = _current(db, scope, topic, attribute, "confirmed", now)
-        token = uuid4().hex
-        db.execute("INSERT OR REPLACE INTO profile_review VALUES(?,?,?)",
-                   (candidate["id"], prior["id"] if prior else None, token))
+        token = token_hex(8) if session_key else uuid4().hex
+        deadline = now + 600 if session_key else None
+        db.execute("""INSERT OR REPLACE INTO profile_review(candidate,prior,token,session_key,deadline)
+                    VALUES(?,?,?,?,?)""", (candidate["id"], prior["id"] if prior else None, token, session_key, deadline))
         return {"status": "awaiting_owner", "candidate": dict(candidate),
                 "current": dict(prior) if prior else None, "token": token}
 
 
-def decide(db, *, scope, topic, attribute, token, decision, now):
+def decide(db, *, scope, token, decision, now=None, topic=None, attribute=None, session_key=None):
     if decision not in ("accept", "reject"):
         raise ValueError("expected accept or reject")
-    _review_schema(db)
-    db.execute("BEGIN IMMEDIATE")
-    with db:
+    with _review_transaction(db):
+        if now is None:
+            now = int(time.time())
         if on_recovery_hold(db):
             return {"status": "recovery_hold"}
-        ticket = db.execute("SELECT candidate,prior FROM profile_review WHERE token=?", (token,)).fetchone()
+        ticket = db.execute("""SELECT r.candidate,r.prior,m.key,m.kind
+            FROM profile_review r JOIN memory m ON m.id=r.candidate
+            WHERE token=? AND session_key IS ? AND m.scope=? AND (deadline IS NULL OR deadline>?)""",
+            (token, session_key, scope, now)).fetchone()
+        if not ticket:
+            return {"status": "stale"}
+        if session_key is not None:
+            topic, attribute = ticket[2], ticket[3].removeprefix("candidate.")
         candidate = _current(db, scope, topic, attribute, "candidate", now)
         prior = _current(db, scope, topic, attribute, "confirmed", now)
-        if not ticket or not candidate or tuple(ticket) != (candidate["id"], prior["id"] if prior else None):
+        if not candidate or tuple(ticket)[:2] != (candidate["id"], prior["id"] if prior else None):
             return {"status": "stale"}
         if decision == "accept":
             write_memory_version(db, scope, f"confirmed.{attribute}", topic, candidate["value"],

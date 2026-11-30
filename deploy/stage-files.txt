@@ -16,6 +16,7 @@ assistant_cli/location_share.py
 assistant_cli/media_captions.py
 assistant_cli/phone_location.py
 assistant_cli/profile.py
+assistant_cli/profile_dialogue.py
 assistant_cli/public_brief.py
 assistant_cli/public_highlight.py
 assistant_cli/queue_recovery.py
@@ -42,6 +43,7 @@ deploy/dialogue_samples.py
 deploy/offhost_restore.py
 deploy/qq_digest.py
 deploy/qq_dialogue_oneshot.py
+deploy/profile_dialogue_oneshot.py
 deploy/terms_oneshot.py
 deploy/recovery_fixture.py
 deploy/stage-files.txt

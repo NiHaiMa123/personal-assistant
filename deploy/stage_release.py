@@ -33,6 +33,7 @@ case "$4" in
         printf 'VPS media captions oneshot passed for %s\n' "$1"
         exit 0 ;;
     qq-dialogue) drill=deploy.qq_dialogue_oneshot ;;
+    profile-dialogue) drill=deploy.profile_dialogue_oneshot ;;
     task-intake) drill=deploy.task_intake_oneshot ;;
     plan-terms) drill=deploy.terms_oneshot ;;
     phone-location) drill=deploy.phone_location_oneshot ;;
@@ -115,7 +116,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("qq-dialogue", "task-intake", "plan-terms", "phone-location", "media-captions"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("qq-dialogue", "profile-dialogue", "task-intake", "plan-terms", "phone-location", "media-captions"), help="run just one transient service from the committed bundle")
     args = parser.parse_args(argv)
     if args.oneshot and (args.verify_public or args.verify_media_quota):
         parser.error("choose either one oneshot or the full staging checks")

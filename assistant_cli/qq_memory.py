@@ -1,4 +1,4 @@
-"""Owner-only, read-only QQ memory commands. No vendor or model calls."""
+"""Owner-only memory lookups and optional private profile decisions. No vendor or model calls."""
 import argparse
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from .context import build_context
 from .backup import on_recovery_hold
 from .dialogue_policy import read_question
-from . import knowledge_terms
+from . import knowledge_terms, profile_dialogue
 from .turn_preview import answer_text, prepare, previous_release_answer
 
 _UNAVAILABLE = "记忆暂时不可用，请稍后再试。"
@@ -38,10 +38,18 @@ def _reference(db, scope, record_id):
 class MemoryReplies:
     """Claim each inbound request once, even if a send has an ambiguous result."""
 
-    def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None):
+    def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None, profile_path=None):
         self.path, self.receipts, self.scope = memory_path, receipt_path, scope
         self.session = dialogue_session
         self.knowledge_path = knowledge_path
+        self.profile_path = profile_path
+        if profile_path is not None:
+            if not self.session:
+                raise ValueError("profile commands require a dialogue session")
+            for other in (memory_path, receipt_path, knowledge_path):
+                if other and (profile_path.resolve() == other.resolve()
+                              or (profile_path.exists() and other.exists() and profile_path.samefile(other))):
+                    raise ValueError("use a separate profile store")
 
     def reply(self, event, owner, now):
         if (not isinstance(owner, str) or not owner or event.chat_scope != "c2c" or event.chat_id != owner
@@ -56,7 +64,8 @@ class MemoryReplies:
         intent = None
         product = None
         follow = False
-        if not match:
+        profile_command = profile_dialogue.parse(text) if self.profile_path is not None else None
+        if not match and not profile_command:
             if not self.session:
                 return None
             if 0 < len(text) <= 1000:
@@ -82,7 +91,7 @@ class MemoryReplies:
                 if receipt.execute("INSERT OR IGNORE INTO qq_memory_claim VALUES (?,?)",
                                    (mid, now)).rowcount != 1:
                     return None
-                return self._answer(receipt, owner, text, match, intent, follow, product, now)
+                return self._answer(receipt, owner, text, match, intent, follow, product, now, profile_command)
         except sqlite3.Error:
             return None
 
@@ -103,7 +112,7 @@ class MemoryReplies:
                         (self._session_key(owner), now, mid))
         except (OSError, sqlite3.Error):
             return
-    def _answer(self, receipt, owner, text, match, intent, follow, product, now):
+    def _answer(self, receipt, owner, text, match, intent, follow, product, now, profile_command):
         session_key = None
         previous = None
         if self.session:
@@ -121,6 +130,11 @@ class MemoryReplies:
                 db.execute("BEGIN")
                 if on_recovery_hold(db):
                     return None
+                if profile_command:
+                    # Reserve the message durably before changing the separate
+                    # profile store. A crash must not replay an old proposal.
+                    receipt.commit()
+                    return profile_dialogue.reply(self.profile_path, self.scope, session_key, profile_command)
                 if product:
                     return self._public_record(product, now)
                 db.row_factory = sqlite3.Row
@@ -195,6 +209,7 @@ def main(argv=None):
     parser.add_argument("--owner", required=True)
     parser.add_argument("--dialogue-session", help="enable natural memory questions for this session")
     parser.add_argument("--knowledge-db", type=Path, help="read the last locally verified public release")
+    parser.add_argument("--profile-db", type=Path, help="enable explicit owner decisions in an existing private profile store")
     args = parser.parse_args(argv)
     for source in (args.memory, args.knowledge_db):
         if source and (source.resolve() == args.receipts.resolve()
@@ -209,7 +224,7 @@ def main(argv=None):
                 or not all(isinstance(v, str) for v in event.values())):
             raise ValueError("expected one local message event")
         bridge = MemoryReplies(args.memory, args.receipts, scope=args.scope, dialogue_session=args.dialogue_session,
-                               knowledge_path=args.knowledge_db)
+                               knowledge_path=args.knowledge_db, profile_path=args.profile_db)
         preview = bridge.reply(SimpleNamespace(**event), args.owner, int(time.time()))
     except (OSError, ValueError, sqlite3.Error) as exc:
         parser.exit(2, f"preview failed: {exc}\n")
