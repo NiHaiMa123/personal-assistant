@@ -43,7 +43,12 @@ def run(target, identity, gpg):
         folder = Path(work)
         ring = folder / "receiver"
         ring.mkdir(mode=0o700)
-        options = [gpg, "--no-options", "--homedir", ring.as_posix(), "--batch"]
+        gpg_home = str(ring)
+        if Path(gpg).with_name("msys-2.0.dll").is_file():
+            # Git for Windows packages the MSYS build, whose home path must be POSIX.
+            cygpath = Path(gpg).with_name("cygpath.exe")
+            gpg_home = subprocess.check_output([cygpath, "-au", gpg_home], text=True).strip()
+        options = [gpg, "--no-options", "--homedir", gpg_home, "--batch"]
         try:
             subprocess.run([*options, "--pinentry-mode", "loopback", "--passphrase", "",
                             "--quick-generate-key", "Synthetic drill <drill@example.invalid>", "rsa2048", "encr", "1d"],
@@ -53,12 +58,12 @@ def run(target, identity, gpg):
                 raise ValueError("empty public key")
             encrypted = subprocess.check_output([*ssh, target, command], input=public_key, timeout=120)
             archive = folder / "restore.tar"
-            subprocess.run([*options, "--max-output", str(16 * 1024 * 1024), "--output", archive.as_posix(), "--decrypt"],
-                           input=encrypted, check=True, timeout=60)
+            subprocess.run([*options, "--max-output", str(16 * 1024 * 1024), "--output", archive.name, "--decrypt"],
+                           input=encrypted, cwd=folder, check=True, timeout=60)
             unpack(archive, folder / "unpacked")
             verify(folder, revision)
         finally:
-            subprocess.run([str(conf), "--homedir", ring.as_posix(), "--kill", "gpg-agent"], check=True, timeout=15)
+            subprocess.run([str(conf), "--homedir", gpg_home, "--kill", "gpg-agent"], check=True, timeout=15)
     print(f"Off-host synthetic recovery verified for {revision}")
 
 
