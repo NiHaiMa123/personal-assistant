@@ -67,13 +67,21 @@ class DevinEvidenceCLI:
             config.write_text(json.dumps(DENY),encoding="utf-8")
             env = {k: os.environ[k] for k in
                    ("HOME","USER","LOGNAME","PATH","LANG","LC_ALL") if k in os.environ}
-            env.update(NO_COLOR="1", TERM="dumb")
+            # Keep transient caches, session data and logs out of the account's
+            # read-only home. The signed-in CLI still reads its normal config.
+            env.update(NO_COLOR="1", TERM="dumb", XDG_STATE_HOME=str(work/"state"),
+                       XDG_CACHE_HOME=str(work/"cache"), XDG_DATA_HOME=str(work/"data"))
             def run(args, timeout):
                 done = subprocess.run([str(self.binary),*args],cwd=work,env=env,
                                       stdin=subprocess.DEVNULL,capture_output=True,
                                       timeout=timeout,check=False)
-                if done.returncode or len(done.stdout) > (1024*1024 if args[:2] == ["models","list"] else 131072):
-                    raise RuntimeError("CLI failed or output was oversized")
+                if done.returncode:
+                    error = (done.stderr + done.stdout).lower()
+                    if b"read-only file system" in error or b"erofs" in error:
+                        raise RuntimeError("readonly_storage")
+                    raise RuntimeError("cli_exit")
+                if len(done.stdout) > (1024*1024 if args[:2] == ["models","list"] else 131072):
+                    raise RuntimeError("oversize_output")
                 return done.stdout.decode("utf-8",errors="strict")
             yield run, config
 
@@ -97,7 +105,7 @@ class DevinEvidenceCLI:
                             "--respect-workspace-trust","false","--permission-mode","auto",
                             "--print",prompt],timeout)
             try:
-                return choose(rows,get_catalog=inventory,infer=infer,now=self.clock)
+                return choose(rows,get_catalog=inventory,infer=infer,now=self.clock, diagnostics=True)
             except subprocess.TimeoutExpired:
                 return {"evidence_id":rows[0]["id"],"route":"local_rules","reason":"cli_timeout"}
 

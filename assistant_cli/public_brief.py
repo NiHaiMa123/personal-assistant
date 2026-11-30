@@ -252,7 +252,10 @@ def collect(db, now, fetch, *, offers=OFFERS, selector=None):
         db.execute("""CREATE TABLE IF NOT EXISTS public_brief(
             day TEXT PRIMARY KEY, generated INTEGER NOT NULL, quality TEXT NOT NULL, body TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS brief_sections(
-            day TEXT PRIMARY KEY, release_text TEXT NOT NULL, route TEXT, lead_id INTEGER, source TEXT)""")
+            day TEXT PRIMARY KEY, release_text TEXT NOT NULL, route TEXT, lead_id INTEGER, source TEXT,
+            fallback_reason TEXT)""")
+        if "fallback_reason" not in {r[1] for r in db.execute("PRAGMA table_info(brief_sections)")}:
+            db.execute("ALTER TABLE brief_sections ADD COLUMN fallback_reason TEXT")
         stored_quality = quality
         if quality == "partial":
             prior = db.execute("""SELECT b.body,s.release_text FROM public_brief b
@@ -272,8 +275,9 @@ def collect(db, now, fetch, *, offers=OFFERS, selector=None):
             WHERE excluded.generated>=public_brief.generated
             """, (day, int(now.timestamp()), stored_quality, body)).rowcount
         if written:
-            db.execute("INSERT OR REPLACE INTO brief_sections VALUES(?,?,?,?,?)",
-                       (day, release, selection["route"] if selection else None, lead_id, lead["source"] if lead else None))
+            db.execute("INSERT OR REPLACE INTO brief_sections VALUES(?,?,?,?,?,?)",
+                       (day, release, selection["route"] if selection else None, lead_id, lead["source"] if lead else None,
+                        selection.get("reason") if selection else None))
     return quality
 
 
@@ -358,8 +362,9 @@ def main(argv=None):
                     publish(db, target, now)
                     health(db, target, now)
                 if selector:
-                    route, lead_id, source = db.execute("SELECT route,lead_id,source FROM brief_sections WHERE day=?",
-                                                       (now.date().isoformat(),)).fetchone()
+                    route, lead_id, source, reason = db.execute(
+                        "SELECT route,lead_id,source,fallback_reason FROM brief_sections WHERE day=?",
+                        (now.date().isoformat(),)).fetchone()
             elif args.action == "publish":
                 quality = publish(db, target, now)
             else:
@@ -376,6 +381,8 @@ def main(argv=None):
         if args.public:
             if selector:
                 report["lead"] = {"route": route, "evidence_id": lead_id, "source": source}
+                if reason:
+                    report["lead"]["fallback_reason"] = reason
             report["offer_source_checks"] = [{"source": o.url, "status": o.source_status}
                                              for o in offers if o.source_status != "manual"]
     print(json.dumps(report, ensure_ascii=False))

@@ -42,7 +42,8 @@ class PublicHighlightCLI(DevinEvidenceCLI):
         except (OSError, ValueError):
             result = {"route": "local_rules", "evidence_id": rows[0]["id"]}
         selected = next(row for row in rows if row["id"] == result["evidence_id"])
-        return {"route": result["route"], "highlight": selected}
+        return {"route": result["route"], "highlight": selected,
+                **({"reason": result["reason"]} if "reason" in result else {})}
 
 
 def main(argv=None):

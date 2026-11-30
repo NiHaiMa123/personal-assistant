@@ -73,7 +73,7 @@ def _selection(raw, ids):
     return pick
 
 
-def choose(records, *, get_catalog, infer, now=time.time):
+def choose(records, *, get_catalog, infer, now=time.time, diagnostics=False):
     """Choose only an already-vetted evidence ID. The newest-first local order
     is the fallback. The caller must send only evidence authorized for the
     transport; keep this feature out of the production path until validated.
@@ -87,17 +87,24 @@ def choose(records, *, get_catalog, infer, now=time.time):
         return {"evidence_id": None, "route": "no_evidence"}
     ids = tuple(row["id"] for row in rows)
     fallback = {"evidence_id": ids[0], "route": "local_rules"}
+    def local(reason):
+        return fallback | {"reason": reason} if diagnostics else fallback
     if len(rows) > 8 or any(type(i) is not int for i in ids) or len(set(ids)) != len(ids):
-        return fallback
+        return local("candidate_set")
+    phase = "catalog"
     try:
         if now() + CUTOFF_MARGIN >= FREE_UNTIL:
-            return fallback
+            return local("price_window_ended")
         catalog = get_catalog()
         if not may_infer(catalog, now()):
-            return fallback
+            return local("catalog_ineligible")
         # No free-form model answer is ever used as a user-facing claim.
-        picked = _selection(infer(model_id=MODEL_ID, fast=False, timeout=TURN_TIMEOUT,
-                                  records=rows), ids)
+        phase = "inference"
+        raw = infer(model_id=MODEL_ID, fast=False, timeout=TURN_TIMEOUT, records=rows)
+        phase = "response"
+        picked = _selection(raw, ids)
         return {"evidence_id": picked, "route": MODEL_ID}
-    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError):
-        return fallback
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+        reason = str(exc) if type(exc) is RuntimeError and str(exc) in {
+            "readonly_storage", "cli_exit", "oversize_output"} else "unavailable"
+        return local(phase + "_" + reason)
