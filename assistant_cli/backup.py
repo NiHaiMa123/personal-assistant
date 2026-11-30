@@ -13,6 +13,7 @@ import time
 from .__main__ import state_path
 
 DATABASE = "assistant.sqlite3"
+STORE_FILES = {"assistant": DATABASE, "profile": "profile.sqlite3", "knowledge": "knowledge.sqlite3"}
 MANIFEST = "manifest.json"
 GUARD_SCHEMA = """CREATE TABLE IF NOT EXISTS recovery_guard(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -32,16 +33,23 @@ def _directory(path):
     return absolute
 
 
+def on_recovery_hold(db):
+    present = db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='recovery_guard'").fetchone()
+    return bool(present and db.execute("SELECT 1 FROM recovery_guard").fetchone())
+
+
 def _digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def _integrity(db):
+def _integrity(db, store):
     if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
         raise ValueError("SQLite integrity check failed")
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory'").fetchone():
-        raise ValueError("not an assistant state database")
+    required = {"knowledge_evidence", "knowledge_job"} if store == "knowledge" else {"memory"}
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not required.issubset(tables):
+        raise ValueError("source schema does not match the selected store")
 
 
 def _private_file(path):
@@ -65,14 +73,16 @@ def _cleanup(directory, names):
         pass
 
 
-def snapshot(source, destination, *, revision, now=time.time):
+def snapshot(source, destination, *, revision, store="assistant", now=time.time):
+    if store not in STORE_FILES:
+        raise ValueError("unknown store")
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("full Git revision required")
     source = Path(source).resolve()
     if not source.is_file():
         raise ValueError("source database not found")
     directory = _directory(destination)
-    dbfile = directory / DATABASE
+    dbfile = directory / STORE_FILES[store]
     started = int(now())
     try:
         with closing(sqlite3.connect(source.as_uri()+"?mode=ro", uri=True, timeout=2)) as src, \
@@ -82,42 +92,49 @@ def snapshot(source, destination, *, revision, now=time.time):
                 if time.monotonic() > limit:
                     raise TimeoutError("SQLite backup did not complete")
             src.backup(db, pages=64, progress=deadline, sleep=0.05)
-            _integrity(db)
+            _integrity(db, store)
         _sync(dbfile)
         manifest = {"format": 1, "started": started, "captured": int(now()),
                     "code_revision": revision, "sha256": _digest(dbfile)}
+        if store != "assistant":
+            manifest.update(format=2, store=store)
         marker = _private_file(directory / MANIFEST)
         marker.write_text(json.dumps(manifest, sort_keys=True)+"\n", encoding="utf-8")
         _sync(marker)
         return manifest
     except Exception:
-        _cleanup(directory, (DATABASE, DATABASE+"-journal", MANIFEST))
+        _cleanup(directory, (dbfile.name, dbfile.name+"-journal", MANIFEST))
         raise
 
 
 def restore(bundle, destination, *, now=time.time):
     bundle = Path(bundle).resolve()
     manifest = json.loads((bundle/MANIFEST).read_text(encoding="utf-8"))
-    if (not isinstance(manifest, dict) or manifest.get("format") != 1
+    if (not isinstance(manifest, dict) or type(manifest.get("format")) is not int
+            or manifest["format"] not in (1, 2)
             or type(manifest.get("captured")) is not int
             or not isinstance(manifest.get("code_revision"),str)
             or not re.fullmatch(r"[a-f0-9]{40}",manifest["code_revision"])
             or not isinstance(manifest.get("sha256"),str)
             or not re.fullmatch(r"[a-f0-9]{64}",manifest["sha256"])):
         raise ValueError("invalid backup manifest")
+    store = "assistant" if manifest["format"] == 1 else manifest.get("store")
+    if not isinstance(store, str) or store not in STORE_FILES:
+        raise ValueError("invalid store in manifest")
+    filename = STORE_FILES[store]
     directory = _directory(destination)
     temporary = directory / ".restore-in-progress"
     try:
-        shutil.copyfile(bundle/DATABASE, _private_file(temporary))
+        shutil.copyfile(bundle/filename, _private_file(temporary))
         if _digest(temporary) != manifest["sha256"]:
             raise ValueError("snapshot checksum mismatch")
         with closing(sqlite3.connect(temporary)) as db, db:
             db.execute("PRAGMA trusted_schema=OFF")
-            _integrity(db)
+            _integrity(db, store)
             db.execute(GUARD_SCHEMA)
             db.execute("INSERT OR REPLACE INTO recovery_guard VALUES (1,?,?,?)",
                        (manifest["captured"], int(now()), manifest["code_revision"]))
-        ready = directory / DATABASE
+        ready = directory / filename
         _sync(temporary)
         temporary.rename(ready)
         return {"status": "review_only", "capture": manifest["captured"],
@@ -133,13 +150,18 @@ def main(argv=None):
     take = sub.add_parser("snapshot")
     take.add_argument("destination", type=Path)
     take.add_argument("--revision",required=True)
+    take.add_argument("--store", choices=STORE_FILES, default="assistant")
+    take.add_argument("--source", type=Path, help="explicit source path (required for a knowledge queue)")
     recover = sub.add_parser("restore")
     recover.add_argument("bundle", type=Path)
     recover.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "snapshot":
-            result = snapshot(state_path(), args.destination, revision=args.revision)
+            if args.store == "knowledge" and args.source is None:
+                raise ValueError("--source is required for a knowledge queue")
+            source = args.source or state_path().with_name(STORE_FILES[args.store])
+            result = snapshot(source, args.destination, revision=args.revision, store=args.store)
         else:
             destination = args.destination.resolve()
             if destination == state_path().parent:

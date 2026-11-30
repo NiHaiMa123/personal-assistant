@@ -1,0 +1,9 @@
+[Unit]
+Description=Build the public AI digest at 08:30 Beijing time
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

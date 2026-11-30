@@ -4,7 +4,8 @@ set -eu
 umask 077
 src=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$src"
-systemd-analyze verify deploy/systemd/pa-task-review.service deploy/systemd/pa-task-review.timer
+systemd-analyze verify deploy/systemd/pa-task-review.service deploy/systemd/pa-task-review.timer \
+    deploy/systemd/pa-public-brief.service deploy/systemd/pa-public-brief.timer
 work=$(mktemp -d /tmp/pa-drill.XXXXXXXX)
 unit=pa-drill-${work##*.}
 timer_created=no
@@ -23,6 +24,7 @@ isolated() {
         TMPDIR="$work/tmp" PYTHONDONTWRITEBYTECODE=1 "$@"
 }
 isolated python3 -m unittest discover -s tests -q
+isolated sh deploy/check-encrypted-restore.sh
 isolated python3 - <<'PY'
 from contextlib import closing
 import time

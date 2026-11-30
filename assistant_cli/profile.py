@@ -7,6 +7,7 @@ import time
 
 from .__main__ import connect, forget, remember, state_path
 from .context import encode
+from .backup import on_recovery_hold
 
 
 ATTRIBUTES = ("interest", "preference", "habit", "knowledge_boundary")
@@ -24,6 +25,8 @@ def packet(db, *, scope, topic, now, max_bytes=1200):
     """Only owner-confirmed current rows for the exact requested project and topic."""
     if not 128 <= max_bytes <= 1200:
         raise ValueError("profile budget must be 128 to 1200 UTF-8 bytes")
+    if on_recovery_hold(db):
+        return {"entries": [], "omitted": 0, "recovery_hold": True}
     rows = db.execute("""SELECT id, kind, value, source, since, expires FROM memory
         WHERE scope=? AND key=? AND kind LIKE 'confirmed.%' AND since<=?
         AND (superseded IS NULL OR superseded>?) AND (expires IS NULL OR expires>?)

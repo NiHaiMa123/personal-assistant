@@ -20,7 +20,22 @@ missing information. Do not surface recovered personal memory until deletions
 and newer revisions have been checked. Keep any legacy event alert sender off
 during the drill; its separate data and sender are not covered by the CLI hold.
 
-This only snapshots the CLI database. A full service recovery plan separately
+The default snapshot captures the CLI database. Use `--store profile` for the
+separate profile DB and `--store knowledge --source PATH` for a knowledge queue.
+Each store gets its own new bundle and quarantine directory. Older format-1
+main-store bundles remain readable. Each SQLite snapshot is consistent on its
+own; stop writers when a single cross-store cut is required. Restored profiles
+are withheld from dialogue. Restored queues refuse imports, claims and old
+worker acknowledgements.
+
+`sh deploy/check-encrypted-restore.sh` rehearses three synthetic WAL stores.
+It uses disposable GnuPG keyrings, encrypts for the test recipient, checks the
+sender cannot decrypt, decrypts as the recipient, restores into new directories
+and checks held work. It runs on one machine and cleans up its test material.
+Actual off-server storage, key custody, deletions and state after the snapshot
+require separate validation.
+
+A full service recovery plan separately
 inventories the QQ read-only memory, dedup and delivery records, public-source
 collector baselines, service configuration and reinstallable code. Reissue
 credentials separately rather than putting them in a general backup. Choose a

@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 import unittest
 
 from assistant_cli.__main__ import connect, forget, remember
@@ -58,3 +59,16 @@ class DialogueTurnTests(unittest.TestCase):
         self.assertEqual(result["omitted"], 1)
         self.assertEqual(forget(self.profiles, scope="play", kind="confirmed.preference", key="星图"), 2)
         self.assertEqual([r["value"] for r in self.turn(now=13)["profile"]["entries"]], ["短兴趣"])
+
+    def test_public_lookup_never_receives_the_private_query_and_honors_no_search(self):
+        source = Mock(return_value={"tag_name": "demo", "draft": False, "prerelease": False,
+            "html_url": "https://github.com/openai/codex/releases/tag/demo", "published_at": "1970-01-01T00:00:01Z"})
+        turn = self.turn(query="私有路径里的 Codex 最新版", release_lookup=source)
+        source.assert_called_once_with()
+        self.assertEqual(turn["public_answer"]["source"], source.return_value["html_url"])
+        self.assertIn("1970-01-01", turn["public_answer"]["text"])
+        source.reset_mock()
+        self.assertNotIn("public_answer", self.turn(asks_no_search=True, release_lookup=source))
+        source.assert_not_called()
+        source.side_effect = TimeoutError()
+        self.assertEqual(self.turn(release_lookup=source)["public_answer"]["status"], "unverified")

@@ -55,6 +55,10 @@ def dispatch(db, now, body, sender):
         if db.execute("INSERT OR IGNORE INTO digest_delivery VALUES(?, 'unknown', ?, NULL)",
                       (day, now.isoformat())).rowcount != 1:
             state = db.execute("SELECT state FROM digest_delivery WHERE day=?", (day,)).fetchone()[0]
+            if state == "not_delivered":
+                return "previous_not_delivered"
+            if state == "conflict":
+                return "receipt_conflict"
             return "skipped_duplicate" if state == "accepted" else "unknown_previous_attempt"
     try:
         received = sender(body)
@@ -72,8 +76,22 @@ def dispatch(db, now, body, sender):
         # returning an ambiguous response.
         return "not_confirmed:" + label + (":" + code.group(1) if code else "")
     with db:
-        db.execute("UPDATE digest_delivery SET state='accepted',receipt=? WHERE day=?",
-                   (received,day))
+        changed = db.execute("""UPDATE digest_delivery SET state='accepted',receipt=?
+            WHERE day=? AND attempted=? AND state='unknown'""", (received, day, now.isoformat()))
+        if not changed.rowcount:
+            row = db.execute("SELECT state,receipt FROM digest_delivery WHERE day=? AND attempted=?",
+                             (day, now.isoformat())).fetchone()
+            if not row:
+                return "receipt_conflict"
+            if tuple(row) != ("accepted", received):
+                db.execute("""CREATE TABLE IF NOT EXISTS digest_receipt_conflict(
+                    day TEXT PRIMARY KEY, attempted TEXT NOT NULL, previous_state TEXT NOT NULL,
+                    previous_reference TEXT, callback_reference TEXT NOT NULL)""")
+                db.execute("INSERT OR IGNORE INTO digest_receipt_conflict VALUES(?,?,?,?,?)",
+                           (day, now.isoformat(), row[0], row[1], received))
+                db.execute("UPDATE digest_delivery SET state='conflict' WHERE day=? AND attempted=?",
+                           (day, now.isoformat()))
+                return "receipt_conflict"
     return "accepted"
 
 

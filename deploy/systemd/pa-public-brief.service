@@ -1,0 +1,19 @@
+[Unit]
+Description=Build and verify a public AI digest
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=pa-public-brief
+StateDirectory=pa-public-brief
+StateDirectoryMode=0700
+WorkingDirectory=/opt/personal-assistant/cli
+ExecStart=/usr/bin/python3 -B -m assistant_cli.public_brief --state-dir /var/lib/pa-public-brief run --public
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+UMask=0077
+TimeoutStartSec=45s

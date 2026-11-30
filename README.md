@@ -52,7 +52,7 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
     python3 -m assistant_cli.profile record demo 星图 preference confirmed 简体中文 --source synthetic-owner
     python3 -m assistant_cli.turn_preview demo 星图 '星图更新了吗？' --intent factual
 
-对话预览返回搜索决策、项目事实和限长画像，可用 `--asks-no-search` 关闭本轮搜索决策。画像独立保存在 `profile.sqlite3`。用 `profile show demo 星图` 查看当前确认项，用 `profile forget demo 星图 preference confirmed` 删除该项各版本。现有 CLI 备份只覆盖主库，画像库和独立知识队列另行管理。
+对话预览返回搜索决策、项目事实和限长画像，可用 `--asks-no-search` 关闭本轮搜索。为 Codex 稳定版查询显式加上 `--lookup-codex-release` 后，会在需要查询时请求固定的公开 API，问题、画像和个人路径留在本地。画像独立保存在 `profile.sqlite3`。用 `profile show demo 星图` 查看当前确认项，用 `profile forget demo 星图 preference confirmed` 删除该项各版本。主库、画像、知识队列的备份参数见[恢复说明](docs/recovery.md)。
 
 知识队列的领取和恢复见[队列示例](docs/dialogue-knowledge.md#在独立测试库中复跑)。验收来源核对时，可向测试库入队一条 `fixture-game / v1` 证据，直接运行以下命令，由回放程序负责领取。
 
@@ -66,3 +66,21 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 ```
 
 回放优先采用该版本最新的官方摘录。只有社区摘录时标为 `community_only`，同级同时间说法不一致标为 `conflict`，缺少来源标为 `missing_source`。结论和领取确认在同一事务保存。与上一次同版结论有实质变化时产生本地 `change_preview`。
+
+### 从提交重建测试版
+
+在本地仓库执行 `python deploy/stage_release.py SSH别名 --verify-public`。该命令从当前提交读取 `deploy/stage-files.txt` 中逐个列明的文件，经 SSH 传入独立目录，先运行合成测试、定时器及离线加密恢复演练，再按选项实测一次公开发布 API。全部通过后保留在 `~/pa-staging/<完整提交号>`，可从该目录复跑 `sh deploy/check-stage.sh`。测试主机需要 Python 3.11+、GnuPG、tar 和用户级 systemd 管理器。SSH 主机密钥须已核对。
+
+### 公开日报、重置回复和投递核对
+
+在空的测试状态目录中运行以下命令，可生成 `latest.md` 并检查其内容、时间和当天采集记录是否一致。
+
+    scratch=$(mktemp -d)
+    python3 -m assistant_cli.public_brief --state-dir "$scratch" run --public
+    python3 -m assistant_cli.public_brief --state-dir "$scratch" health
+
+离线复跑可将 `--public` 换为 `--release-file fixture.json`，文件使用 GitHub 稳定版发布响应的 `tag_name`、`html_url`、`draft`、`prerelease` 和 `published_at` 字段。独立入口还有 `collect` 和 `publish`。公开源失败时退出 2，写明本轮来源缺失，同日已有的完整报告会保留。优惠的人工核对日期独立于采集时间，超过七天标为待重新核验。官方入口见 [Gemini API 定价](https://aistudio.google.com/docs/pricing)、[美国 Google AI 套餐](https://one.google.com/about/google-ai-plans/)和 [GitHub 学生权益](https://education.github.com/pack)。
+
+`python3 -m assistant_cli.reset_replay --db "$scratch/reset.sqlite" --registry registry.json --posts posts.json` 回放经标注的公开帖子，输出变更预览及上下文缺口数。来源表按产品列出小写账号与角色，例如 `{"codex":{"fixtureofficial":"publisher","fixturereporter":"reporter"}}`。帖子列表包含 `url`、`parent`（根帖填 null）、`product`、`cycle`、`statement`、`summary`、`observed` 和 `expires`。时间为 Unix 秒。产品支持 codex、gemini、antigravity。人工标注的语义支持 context、indirect、announcement、correction、withdrawal。可信采集端负责核对原帖作者、正文和回复链接。回放按产品和批次保留短摘要，补到父帖后再判断回复；发布者确认只表明公开声明。
+
+日报结果核对可单独运行 `python3 -m deploy.digest_reconcile --db 测试库 YYYY-MM-DD status`。查证提供方结果后，用 `record 原始attempted值 accepted或not_delivered --reference 证据编号` 记录到准确的当次预约。迟到回执和手工结果矛盾时保留双方依据，重启后仍报告冲突。此入口只操作明确指定的数据库。

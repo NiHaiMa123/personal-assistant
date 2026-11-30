@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from . import knowledge_queue as queue
 from .knowledge_review import valid_label
+from .backup import on_recovery_hold
 
 
 def init(db):
@@ -86,7 +87,7 @@ def review_once(db, lookup, *, clock=time.time):
     """Look up sources outside the lock; persist the result and finish together."""
     ticket = queue.claim(db, now=int(clock()))
     if ticket is None:
-        return {"status": "idle"}
+        return {"status": "recovery_hold" if on_recovery_hold(db) else "idle"}
     topic, version = ticket["topic"], ticket["version"]
     sources = _validated_rows(list(lookup(topic, version)))
     db.execute("BEGIN IMMEDIATE")

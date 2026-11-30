@@ -8,6 +8,7 @@ import time
 from uuid import uuid4
 
 from .knowledge_review import SIGNAL_PRIORITY, valid_label
+from .backup import GUARD_SCHEMA
 
 
 BATCH_SIZE = 32
@@ -15,7 +16,7 @@ LEASE_SECONDS = 300
 
 
 def init(db):
-    db.executescript("""
+    db.executescript(GUARD_SCHEMA + ";\n" + """
         CREATE TABLE IF NOT EXISTS knowledge_job (
             id INTEGER PRIMARY KEY,
             topic TEXT NOT NULL,
@@ -58,6 +59,8 @@ def enqueue(db, *, evidence_id, topic, version, signal, observed):
         raise ValueError("observed must be an integer epoch")
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if db.execute("SELECT 1 FROM recovery_guard").fetchone():
+            raise ValueError("recovered queue is on hold")
         fields = (topic, version, signal, observed)
         previous = db.execute("""
             SELECT topic, version, signal, observed FROM knowledge_evidence
@@ -84,6 +87,8 @@ def claim(db, *, now):
     """Retry an expired batch first, or freeze up to BATCH_SIZE pending IDs."""
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if db.execute("SELECT 1 FROM recovery_guard").fetchone():
+            return None
         retry = db.execute("""
             SELECT id, topic, version FROM knowledge_job
             WHERE completed IS NULL AND lease_until<=? ORDER BY lease_until, id LIMIT 1
@@ -130,6 +135,8 @@ def complete(db, *, token, evidence_ids, now):
 def _finish_job(db, token, evidence_ids, now):
     """Mark the batch processed inside the caller's write transaction."""
     if not isinstance(evidence_ids, (list, tuple)) or not all(map(valid_label, evidence_ids)):
+        return None
+    if db.execute("SELECT 1 FROM recovery_guard").fetchone():
         return None
     job = db.execute("""
         SELECT id, topic, version FROM knowledge_job

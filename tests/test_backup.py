@@ -6,6 +6,8 @@ import unittest
 from assistant_cli.__main__ import connect, recall, remember, forget
 from assistant_cli.backup import DATABASE, restore, snapshot
 from assistant_cli.tasks import init, set_task, sweep, claim, accepted, close_task
+from assistant_cli.profile import packet
+from assistant_cli.turn_preview import prepare
 
 
 class RecoveryDrillTests(unittest.TestCase):
@@ -89,4 +91,23 @@ class RecoveryDrillTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"checksum"):
             restore(bundle,target)
         self.assertFalse((target/DATABASE).exists())
+
+    def test_auxiliary_store_mismatch_does_not_leave_a_bundle(self):
+        with self.assertRaisesRegex(ValueError, "schema"):
+            snapshot(self.path, self.root / "wrong", store="knowledge", revision="a" * 40)
+        self.assertFalse((self.root / "wrong").exists())
+
+    def test_quarantined_profile_and_main_store_do_not_feed_a_new_turn(self):
+        remember(self.db, scope="fixture", kind="confirmed.preference", key="topic",
+                 value="obsolete", source="synthetic", now=1)
+        self.assertTrue(packet(self.db, scope="fixture", topic="topic", now=100)["entries"])
+        bundle, quarantine = self.root / "profile-backup", self.root / "profile-restore"
+        snapshot(self.path, bundle, store="profile", revision="a" * 40)
+        restore(bundle, quarantine)
+        with closing(connect(quarantine / "profile.sqlite3")) as profiles:
+            self.assertEqual(packet(profiles, scope="fixture", topic="topic", now=100),
+                             {"entries": [], "omitted": 0, "recovery_hold": True})
+        restored = self.open_restore(self.snapshot("main"))
+        self.assertEqual(prepare(restored, self.db, scope="fixture", topic="topic", query="hello", now=260),
+                         {"status": "recovery_hold"})
 
