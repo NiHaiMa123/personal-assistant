@@ -1,9 +1,10 @@
-# QQ owner memory preview
+# QQ 本人单聊
  
-The QQ bridge can opt into `assistant_cli.qq_memory.MemoryReplies` as a separate
-read-only feature after its existing `日报` and pairing handlers. No model or
-Tencent API is called by this module. The bridge sends its result only as a
-private reply to the original event ID (one attempt, no automatic retry).
+用已绑定的账号直接私聊机器人。可以先问「帮我想两个晚饭菜名」，收到答复后继续问「第二个怎么做？」。发「新对话」可清空聊天模型的短期上下文。模型接收当前输入和最近最多六轮聊天问答，空闲半小时或服务重启后清空。QQ 身份和记忆数据库留在 VPS 上。普通 SWE-2 的免费调用窗口到北京时间 2026-12-01 15:59，届时自由聊天会提示额度状态。
+
+发「日报」可查看当日日报。问「日报时间？」可查已保存的记录，有引用时可接着问「之前是几点？」。支持的官方知识问法包括「Gemini CLI 最新稳定版是多少？」和「Copilot Free 每月有多少次代码补全？」。
+
+The bridge replies privately to the incoming event ID. Explicit memory lookups use the local read-only project database.
  
 - `查记忆 <记录名>` reads the currently valid record.
 - `查旧记忆 <记录名>` reads the prior superseded version.
@@ -14,7 +15,7 @@ private reply to the original event ID (one attempt, no automatic retry).
 - Replayed message IDs are suppressed for seven days. The claim is committed
   before sending, so an uncertain send will not be replayed; the owner can send
   a new query. This is not proof of delivery to a phone.
-- The implementation has no dependency on proactive QQ push or the Devin CLI.
+- Local memory lookup runs independently of the chat model.
 
 ## 本人单聊中的画像审核
 
