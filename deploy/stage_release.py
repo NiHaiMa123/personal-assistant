@@ -87,7 +87,10 @@ if [ -n "$drill" ]; then
         /usr/bin/python3 -B -m "$drill"
     printf 'VPS oneshot passed for %s\n' "$1"
     if [ "${8:-}" = activate-qq ]; then sh deploy/enable-qq-dialogue.sh "$1"; fi
-    if [ "${8:-}" = activate-chat ]; then sh deploy/enable-qq-chat.sh "$1"; fi
+    if [ "${8:-}" = activate-chat ]; then
+        sh deploy/enable-qq-chat.sh "$1"
+        sh deploy/enable-qq-knowledge.sh "$1"
+    fi
     exit 0
 fi
 sh deploy/check-stage.sh

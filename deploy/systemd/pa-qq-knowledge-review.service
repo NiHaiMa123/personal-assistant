@@ -1,0 +1,20 @@
+# Managed by personal-assistant QQ knowledge review
+[Unit]
+Description=Review pending public sources for the owner chat
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=pa-brain
+Group=pa-qq
+WorkingDirectory=@RELEASE@
+ExecStart=/usr/bin/python3 -B -m assistant_cli.knowledge_public --db /var/lib/pa-qq-chat/knowledge.sqlite --max-age-seconds 86400 review-all
+StateDirectory=pa-qq-chat
+StateDirectoryMode=0700
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+InaccessiblePaths=-/var/lib/pa-brain -/var/lib/pa-qq -/var/lib/pa-qq-memory -/run/pa-qq-chat
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=120s

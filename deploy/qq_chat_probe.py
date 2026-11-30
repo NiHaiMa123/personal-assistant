@@ -32,6 +32,13 @@ def main():
         assert message("2", "重复") is None
         assert message("3", "新对话") == "已开始新对话。"
         print("Owner chat passed two real model turns including token recall, duplicate suppression and reset.")
+        first = message("4", "Gemini CLI 最新稳定版是多少？")
+        offline = message("5", "这次别联网，Gemini CLI 最新稳定版是多少？")
+        prefix = "https://github.com/google-gemini/gemini-cli/releases/tag/"
+        if (not first or not offline or prefix not in first or "发布于北京时间" not in first
+                or "核验时" not in offline or first.splitlines()[-1] != offline.splitlines()[-1]):
+            raise SystemExit("Public release check or saved offline answer failed")
+        print("Gemini official release verified and read back offline through the owner chat.")
 
 
 if __name__ == "__main__":

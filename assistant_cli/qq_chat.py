@@ -2,6 +2,7 @@
 import argparse
 from collections import deque
 from contextlib import closing
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -12,16 +13,42 @@ import sqlite3
 import subprocess
 import threading
 import time
+from uuid import uuid4
 
-from .__main__ import connect
+from . import knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms
+from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI
 from .dialogue_policy import read_question
+from .public_brief import BEIJING, RELEASE_SOURCES
 from .swe_gate import CUTOFF_MARGIN, FREE_UNTIL, MODEL_ID, TURN_TIMEOUT, may_infer
-from .turn_preview import answer_text, prepare
+from .turn_preview import answer_text, previous_release_answer, queue_missing
 
 SOCKET = "/run/pa-qq-chat/chat.sock"
 OFFLINE = "这次没有连上聊天模型，请稍后再发一条。"
 NO_QUOTA = "当前没有核验到可免费使用的聊天模型。你仍可以查询日报和本地记忆。"
+
+
+def public_reply(db, product, selection, offline):
+    knowledge_replay.init(db)
+    if on_recovery_hold(db):
+        return "这份知识库正在恢复核对中。"
+    if selection:
+        return answer_text({"answer": knowledge_answer.answer(db, selection, int(time.time()))})
+    status = None
+    if not offline:
+        queue_missing(db, knowledge_public.PUBLIC_PAIRS[product], uuid4().hex, int(time.time()))
+        status = knowledge_public.run_one(db, product=product)["status"]
+    previous = (knowledge_terms.previous_answer(db, int(time.time()), product)
+                if product in knowledge_terms.PAIRS else previous_release_answer(db, product, int(time.time())))
+    answer = answer_text({"previous_public_check": previous}) if previous else "本地还没有可引用的核验记录。"
+    if status == "confirmed" and previous and product in knowledge_public.RELEASE_PAIRS:
+        citation, = previous["citations"]
+        published = datetime.fromtimestamp(citation["published"], BEIJING)
+        name, _ = RELEASE_SOURCES[product]
+        answer = f"{name} 最新稳定版是 {previous['tag']}，发布于北京时间 {published:%Y-%m-%d}。\n{citation['url']}"
+    if status in ("retry_pending", "idle", "lost_claim"):
+        answer = "本次核验仍在队列中。\n" + answer
+    return answer
 
 
 def request(session, text, endpoint=SOCKET):
@@ -53,12 +80,11 @@ class Conversation:
             return "这条消息太长，请分成两条发。"
         if re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_)[A-Za-z0-9_-]{16,}", text):
             return "这条消息里可能有密钥。请删去密钥后再发。"
-        _, product, _ = read_question(text)
-        if product:
-            with closing(connect(":memory:")) as memory, closing(sqlite3.connect(self.public_db)) as knowledge:
-                result = prepare(memory, None, scope="public", topic="", query=text, now=int(time.time()),
-                                 review_db=knowledge, allow_public=True)
-            reply = answer_text(result)
+        _, product, offline = read_question(text)
+        selection = knowledge_answer.question(text)
+        if product or selection:
+            with closing(sqlite3.connect(self.public_db, timeout=10)) as knowledge:
+                reply = public_reply(knowledge, product, selection, offline)
         else:
             if self.cli.clock() + CUTOFF_MARGIN >= FREE_UNTIL:
                 return NO_QUOTA
