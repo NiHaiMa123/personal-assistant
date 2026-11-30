@@ -18,6 +18,23 @@
 
 ## 3. 定期复查：补来源，不无限重读
 
+### 用合成会话证据接入队列
+
+本地所有者可以给一个项目的一个渠道指定历史起点、授权截止时间和每条记录的保留秒数。授权时可选允许补查的公开产品。导入端持对应授权编号提交已整理的引用和短摘要。该入口只接受本地标准输入；真实渠道的身份验证与接入仍需单独验收。
+
+以下 Linux 示例在独立状态目录运行：
+
+    fixture=$(mktemp -d)
+    export XDG_STATE_HOME="$fixture"
+    now=$(date +%s)
+    grant=$(python3 -m assistant_cli.conversation_evidence grant demo 虚构渠道 --since "$now" --until "$((now+600))" --retention 300 --product codex | python3 -c 'import json,sys; print(json.load(sys.stdin)["grant"])')
+    printf '{"reference":"fixture-1","summary":"版本来源需要核对","observed":%s,"product":"codex","signal":"missing_source"}\n' "$now" | python3 -m assistant_cli.conversation_evidence ingest "$grant"
+    python3 -m assistant_cli.conversation_evidence queue "$grant" --knowledge-db "$fixture/queue.sqlite"
+
+记录的有效期取观察时间加保留秒数与授权截止时间中的较早值。每次访问会清理已过期的行。用 `show 授权编号 引用` 查看，`forget 授权编号 引用` 删除单条，`revoke 授权编号` 删除该授权和关联条目。单条删除保留限期的防重标记，旧引用重放不会恢复摘要。更正使用新引用，迟到记录按自身有效期判断。
+
+每次最多处理 32 条候选。项目名、渠道、消息引用和摘要留在专用的本地会话库。公共队列只接收随机证据 ID、允许的产品主题、版本、补查理由和按 UTC 日取整的观察时间。撤销或到期会阻止后续转入队列。此前已转入的匿名任务可以完成，对应的公开结论继续保留。此会话库未纳入备份或部署包。
+
 对已授权历史按游标增量审查，每轮检查有限新会话和旧缺口。只有被纠正、首次出现的关键主题、当时无可靠出处、官方版本变化或证据冲突，才排队补查；按主题＋版本去重。先核验官方入口和获取路径，再按需要查社区实测或 B 站，存的是**简短可复查结论、适用版本、来源链接与时间戳**，不是全文堆积。不自动重写旧对话；新证据有实质更正或会影响下一步时才考虑提醒。
 
 ### 复查期间出现更正，不能被误标为已核验

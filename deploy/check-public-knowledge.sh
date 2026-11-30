@@ -12,12 +12,19 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 db="$work/knowledge.sqlite"
+export XDG_STATE_HOME="$work"
+intake() { /usr/bin/python3 -B -m assistant_cli.conversation_evidence "$@"; }
+stamp=$(date +%s)
+grant=$(intake grant fixture private-example --since "$stamp" --until "$((stamp+600))" \
+    --retention 600 --product codex --product gemini-cli | \
+    /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["grant"])')
 for product in codex gemini-cli; do
     XDG_STATE_HOME="$work" /usr/bin/python3 -B -m assistant_cli.release_followup \
         fixture release-watch "$product" --knowledge-db "$db" follow
-    /usr/bin/python3 -B -m assistant_cli.knowledge_queue --db "$db" enqueue \
-        "fixture-$product" "$product-stable-release" latest missing_source 1
+    printf '{"reference":"private-ref-%s","summary":"private synthetic note","observed":%s,"product":"%s","signal":"missing_source"}\n' \
+        "$product" "$stamp" "$product" | intake ingest "$grant"
 done
+intake queue "$grant" --knowledge-db "$db"
 systemd-run --user --quiet --collect --unit="$unit" --on-active=1s --on-unit-inactive=2s \
     --timer-property=AccuracySec=100ms --working-directory="$PWD" --property=NoNewPrivileges=yes \
     --property="StandardOutput=append:$work/wakes" --property=TimeoutStartSec=45s --service-type=oneshot \
@@ -47,7 +54,12 @@ with sqlite3.connect(db) as conn:
     completed = conn.execute("""SELECT e.evidence_id,j.topic FROM knowledge_evidence e
         JOIN knowledge_job j ON e.job_id=j.id JOIN public_release_check c ON c.job_id=j.id
         WHERE j.completed IS NOT NULL""").fetchall()
-    assert sorted(completed) == sorted(("fixture-"+p, p+"-stable-release") for p in products)
+    with sqlite3.connect(work / "personal-assistant" / "conversation.sqlite3") as private:
+        dispatched = private.execute("SELECT public_id,product FROM conversation_item WHERE queued=1").fetchall()
+    assert sorted(completed) == sorted((key, product+"-stable-release") for key, product in dispatched)
+    assert {p for _, p in dispatched} == set(products)
+    public_dump = "\n".join(conn.iterdump())
+    assert "private-ref" not in public_dump and "private synthetic" not in public_dump
     assert conn.execute("SELECT count(*) FROM knowledge_job").fetchone() == (2,)
 for product, repo in products.items():
     raw = subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.turn_preview",
@@ -73,3 +85,5 @@ for update in updates:
 assert "release_followups" not in next_session()
 print("knowledge timer passed: two checks, idle next wake, scoped previews acknowledged across sessions")
 PY
+intake revoke "$grant"
+intake show "$grant" private-ref-codex | /usr/bin/python3 -c 'import json,sys; assert json.load(sys.stdin) is None'

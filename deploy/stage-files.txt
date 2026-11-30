@@ -4,6 +4,7 @@ assistant_cli/__main__.py
 assistant_cli/backup.py
 assistant_cli/caption_review.py
 assistant_cli/context.py
+assistant_cli/conversation_evidence.py
 assistant_cli/devin_canary.py
 assistant_cli/dialogue_policy.py
 assistant_cli/knowledge_queue.py
@@ -48,6 +49,7 @@ docs/task-followups.md
 tests/test_backup.py
 tests/test_caption_review.py
 tests/test_context.py
+tests/test_conversation_evidence.py
 tests/test_core.py
 tests/test_devin_canary.py
 tests/test_dialogue_policy.py

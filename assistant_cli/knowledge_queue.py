@@ -49,7 +49,7 @@ def init(db):
     """)
 
 
-def enqueue(db, *, evidence_id, topic, version, signal, observed):
+def enqueue(db, *, evidence_id, topic, version, signal, observed, valid_until=None, clock=time.time):
     """Import one eligible signal. Replaying a stable ID is a no-op."""
     if not all(valid_label(label) for label in (evidence_id, topic, version)):
         raise ValueError("expected short printable evidence ID, topic and version")
@@ -59,6 +59,8 @@ def enqueue(db, *, evidence_id, topic, version, signal, observed):
         raise ValueError("observed must be an integer epoch")
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if valid_until is not None and clock() >= valid_until:
+            raise TimeoutError("evidence permission expired before enqueue")
         if db.execute("SELECT 1 FROM recovery_guard").fetchone():
             raise ValueError("recovered queue is on hold")
         fields = (topic, version, signal, observed)
