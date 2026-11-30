@@ -22,6 +22,7 @@ assistant_cli/tasks.py
 assistant_cli/turn_preview.py
 deploy/check-encrypted-restore.sh
 deploy/check-media-quota.sh
+deploy/check-public-knowledge.sh
 deploy/check-stage.sh
 deploy/digest_reconcile.py
 deploy/qq_digest.py

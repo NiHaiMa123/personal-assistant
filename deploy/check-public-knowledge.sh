@@ -1,0 +1,61 @@
+#!/bin/sh
+# Exercise the scheduled worker against its two anonymous release endpoints.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+work=$(mktemp -d /tmp/pa-knowledge-drill.XXXXXXXX)
+unit=pa-knowledge-drill-${work##*.}
+cleanup() {
+    systemctl --user stop "$unit.timer" "$unit.service" >/dev/null 2>&1 || :
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+db="$work/knowledge.sqlite"
+for product in codex gemini-cli; do
+    /usr/bin/python3 -B -m assistant_cli.knowledge_queue --db "$db" enqueue \
+        "fixture-$product" "$product-stable-release" latest missing_source 1
+done
+systemd-run --user --quiet --collect --unit="$unit" --on-active=1s --on-unit-inactive=2s \
+    --timer-property=AccuracySec=100ms --working-directory="$PWD" --property=NoNewPrivileges=yes \
+    --property="StandardOutput=append:$work/wakes" --property=TimeoutStartSec=45s --service-type=oneshot \
+    /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$work" XDG_STATE_HOME="$work" \
+    /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$db" review-all
+tries=0
+until [ -f "$work/wakes" ] && [ "$(wc -l < "$work/wakes")" -ge 4 ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 55 ]; then echo 'Knowledge review wakes did not finish' >&2; exit 1; fi
+    sleep 1
+done
+systemctl --user stop "$unit.timer"
+XDG_STATE_HOME="$work" /usr/bin/python3 -B - "$work" <<'PY'
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+work = Path(sys.argv[1])
+db = work / "knowledge.sqlite"
+wakes = [json.loads(line) for line in (work / "wakes").read_text().splitlines()]
+products = {"codex": "openai/codex", "gemini-cli": "google-gemini/gemini-cli"}
+assert [(r["product"], r["status"]) for r in wakes[:4]] == [
+    (p, phase) for phase in ("confirmed", "idle") for p in products], wakes
+with sqlite3.connect(db) as conn:
+    completed = conn.execute("""SELECT e.evidence_id,j.topic FROM knowledge_evidence e
+        JOIN knowledge_job j ON e.job_id=j.id JOIN public_release_check c ON c.job_id=j.id
+        WHERE j.completed IS NOT NULL""").fetchall()
+    assert sorted(completed) == sorted(("fixture-"+p, p+"-stable-release") for p in products)
+    assert conn.execute("SELECT count(*) FROM knowledge_job").fetchone() == (2,)
+for product, repo in products.items():
+    raw = subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.turn_preview",
+        "fixture", "releases", "version", "--intent", "factual", "--asks-no-search",
+        "--lookup-release", product, "--knowledge-db", str(db)])
+    turn = json.loads(raw)
+    check = turn["previous_public_check"]
+    citation, = check["citations"]
+    assert not turn["plan"]["search"] and citation["kind"] == "official"
+    assert citation["url"] == f"https://github.com/{repo}/releases/tag/{check['tag']}"
+    print(citation["url"])
+print("knowledge timer passed: first wake verified both evidence IDs, second wake idle; offline reads matched")
+PY

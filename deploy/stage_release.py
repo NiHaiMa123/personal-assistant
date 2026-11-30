@@ -28,22 +28,7 @@ if [ "$3" = quota ]; then sh deploy/check-media-quota.sh; fi
 if [ "$2" = public ]; then
     /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" run --public
     /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" health
-    /usr/bin/python3 -B -m assistant_cli.knowledge_queue --db "$work/knowledge.sqlite" enqueue \
-        stage-fixture codex-stable-release latest missing_source 1
-    /usr/bin/python3 -B -m assistant_cli.knowledge_queue --db "$work/knowledge.sqlite" enqueue \
-        stage-gemini gemini-cli-stable-release latest missing_source 1
-    /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$work/knowledge.sqlite" review-all
-    for product in codex gemini-cli; do
-        case "$product" in
-            codex) repo=openai/codex ;;
-            gemini-cli) repo=google-gemini/gemini-cli ;;
-        esac
-        /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$work/knowledge.sqlite" --product "$product" show | \
-            /usr/bin/python3 -c 'import json,sys; r=json.load(sys.stdin); c=r["citations"][0]; assert c["kind"]=="official" and c["url"]=="https://github.com/"+sys.argv[1]+"/releases/tag/"+r["tag"]; print(c["url"])' "$repo"
-        XDG_STATE_HOME="$work" /usr/bin/python3 -B -m assistant_cli.turn_preview fixture releases 'version' \
-            --intent factual --asks-no-search --lookup-release "$product" --knowledge-db "$work/knowledge.sqlite" | \
-            /usr/bin/python3 -c 'import json,sys; r=json.load(sys.stdin); assert not r["plan"]["search"] and r["previous_public_check"]["citations"][0]["url"].startswith("https://github.com/"+sys.argv[1]+"/releases/tag/")' "$repo"
-    done
+    sh deploy/check-public-knowledge.sh
 fi
 cd "$base"
 test ! -L "$release"

@@ -69,7 +69,7 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 
 ### 从提交重建测试版
 
-在本地仓库执行 `python deploy/stage_release.py SSH别名 --verify-public`。该命令从当前提交读取 `deploy/stage-files.txt` 中逐个列明的文件，经 SSH 传入独立目录，先运行合成测试、定时器及离线加密恢复演练，再按选项实测一次公开发布 API。全部通过后保留在 `~/pa-staging/<完整提交号>`，可从该目录复跑 `sh deploy/check-stage.sh`。测试主机需要 Python 3.11+、GnuPG、tar 和用户级 systemd 管理器。SSH 主机密钥须已核对。
+在本地仓库执行 `python deploy/stage_release.py SSH别名 --verify-public`。该命令从当前提交读取 `deploy/stage-files.txt` 中逐个列明的文件，经 SSH 传入独立目录，先运行合成测试、定时器及离线加密恢复演练，选用 `--verify-public` 时，再用临时定时器实际唤醒知识补查程序两次。首次分别核验 Codex、Gemini CLI 的官方版本，第二次应返回空闲。最后用独立进程核对离线回答里的版本和链接。全部通过后保留在 `~/pa-staging/<完整提交号>`，可从该目录复跑 `sh deploy/check-stage.sh`。测试主机需要 Python 3.11+、GnuPG、tar 和用户级 systemd 管理器。SSH 主机密钥须已核对。
 
 ### 公开日报、重置回复和投递核对
 
