@@ -18,6 +18,7 @@ assistant_cli/knowledge_terms.py
 assistant_cli/location_share.py
 assistant_cli/media_captions.py
 assistant_cli/phone_location.py
+assistant_cli/location_pairing.py
 assistant_cli/profile.py
 assistant_cli/profile_dialogue.py
 assistant_cli/public_brief.py
@@ -56,6 +57,7 @@ deploy/recovery_fixture.py
 deploy/stage-files.txt
 deploy/stage_release.py
 deploy/phone_location_oneshot.py
+deploy/location_pairing_oneshot.py
 deploy/termux-url-opener
 deploy/task_intake_oneshot.py
 deploy/systemd/pa-public-brief.service

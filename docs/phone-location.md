@@ -15,13 +15,17 @@ OpenStreetMap 可在分享时勾选「包含标记」，生成含 `mlat` 和 `ml
 
 ## 配对个人接收端
 
-手机端使用固定 SSH 别名 `pa-location`。在 Termux 的 SSH 配置中，为该别名指定个人 VPS 地址、接收用户和手机专用密钥的 `IdentityFile`。先独立核对主机公钥指纹，再写入该设备的 `known_hosts`。手机端与 VPS 时间需同步。接收端仅需 Python 3 和本项目代码。
+手机与 VPS 时间需同步。手机使用专用 Ed25519 密钥。可在 Termux 用 `ssh-keygen -t ed25519 -f "$HOME/.ssh/pa-location-device"` 创建，私钥留在手机，公钥用于接收端配对。取得接收端 Ed25519 主机公钥文件后，从 VPS 管理控制台等独立途径核对它的 SHA256 指纹。
 
-在独立的接收用户下，把手机专用公钥限定到下面的命令。将示例目录替换为实际安装位置。SSH 公钥行的形式如下，尖括号处填写手机公钥：
+在 Termux 中执行以下命令，替换接收用户、主机名、公钥文件和指纹。程序核对指纹后，在 Termux 用户的 `.ssh/pa-location.d` 中一次性生成手机专用 SSH 配置和主机公钥记录。分享与撤销都会使用这份配置。已经手工配置 `pa-location` 的设备可以继续使用原有 SSH 别名。
 
-    restrict,command="cd /opt/pa-location && exec /usr/bin/python3 -B -m assistant_cli.location_share receive" ssh-ed25519 <手机公钥>
+    python3 -m assistant_cli.location_pairing phone --host vps.example.org --user pa-location --identity "$HOME/.ssh/pa-location-device" --host-key receiver-host.pub --fingerprint 'SHA256:已独立核对的指纹'
 
-接收端从标准输入读取一次请求，只回传处理状态。私有库保存在该接收用户的状态目录。项目并未安装此公钥或修改 VPS 的 SSH 服务。接收用户可用 `python3 -m assistant_cli.location_share show` 查看仍有效的标记。
+在 VPS 的独立接收用户下，用手机公钥生成受限授权行。将示例目录替换为实际代码目录及接收用户的私有状态目录。
+
+    python3 -m assistant_cli.location_pairing receiver-key --device-key phone-device.pub --code-dir /opt/pa-location --state-dir /var/lib/pa-location/state
+
+该命令只输出一行授权。配对时将这一行加入接收用户的 `authorized_keys`，可保留已有授权。该密钥只可提交一次分享或撤销请求，服务端仅回传处理状态。接收用户可用 `XDG_STATE_HOME=/var/lib/pa-location/state python3 -m assistant_cli.location_share show` 查看仍有效的标记。从授权文件移除对应公钥行即可撤销设备今后的连接权限。
 
 ## 撤销
 

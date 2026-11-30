@@ -1,12 +1,15 @@
 """Confirm one map pin on the phone before submitting it to the private receiver."""
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
+
+from .location_pairing import profile_dir
 
 
 def coordinate(value, limit):
@@ -42,8 +45,10 @@ def pin(link):
 def submit(request):
     # All shared data travels on stdin. The SSH key is restricted server-side
     # to location_share receive; the client cannot select a remote command.
+    profile = profile_dir()
+    config = ["-F", str(profile/"config")] if os.path.lexists(profile) else []
     reply = subprocess.run(
-        ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        ["ssh", *config, "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
          "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "IdentitiesOnly=yes",
          "-o", "ConnectTimeout=8", "pa-location"],
         input=json.dumps(request).encode("ascii"), capture_output=True, timeout=20, check=True)

@@ -29,6 +29,17 @@ else
     tar -xzf -
 fi
 case "$4" in
+    location-pairing)
+        cp -R assistant_cli deploy "$work/"
+        sudo -n systemd-run --quiet --wait --pipe --collect --service-type=oneshot \
+            -p "User=$(id -un)" -p PrivateNetwork=yes -p PrivateTmp=yes -p ProtectSystem=strict \
+            -p "TemporaryFileSystem=$HOME:rw,nosuid,nodev,noexec,size=8M,mode=0700,uid=$(id -u),gid=$(id -g)" \
+            -p "BindReadOnlyPaths=$work:/tmp/pa-location-code" -p WorkingDirectory=/tmp/pa-location-code \
+            -p NoNewPrivileges=yes -p TimeoutStartSec=50s -p UMask=0077 \
+            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 \
+            /usr/bin/python3 -B -m deploy.location_pairing_oneshot
+        printf 'VPS location pairing oneshot passed for %s\n' "$1"
+        exit 0 ;;
     brief-highlight)
         test "$(id -u "$5")" != 0
         modelhome=$(getent passwd "$5" | cut -d: -f6)
@@ -139,7 +150,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "media-captions", "caption-handoff"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "location-pairing", "media-captions", "caption-handoff"), help="run just one transient service from the committed bundle")
     parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")
     parser.add_argument("--model-binary", help="absolute VPS Devin CLI path for the public highlight")
     args = parser.parse_args(argv)
