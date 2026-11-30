@@ -67,10 +67,18 @@ class DevinEvidenceCLI:
             config.write_text(json.dumps(DENY),encoding="utf-8")
             env = {k: os.environ[k] for k in
                    ("HOME","USER","LOGNAME","PATH","LANG","LC_ALL") if k in os.environ}
-            # Redirect transient state and caches. The pinned binary looks up
-            # its signed-in catalog through its existing data directory.
             env.update(NO_COLOR="1", TERM="dumb", XDG_STATE_HOME=str(work/"state"),
                        XDG_CACHE_HOME=str(work/"cache"))
+            # This CLI build keeps the login and the writable sessions.db
+            # beneath the same XDG data root. Expose only the existing login
+            # at its expected relative path in a disposable data directory.
+            credentials = Path.home()/".local"/"share"/"devin"/"credentials.toml"
+            if credentials.is_file():
+                data = work/"data"
+                vendor = data/"devin"
+                vendor.mkdir(mode=0o700, parents=True)
+                (vendor/"credentials.toml").symlink_to(credentials)
+                env["XDG_DATA_HOME"] = str(data)
             def run(args, timeout):
                 done = subprocess.run([str(self.binary),*args],cwd=work,env=env,
                                       stdin=subprocess.DEVNULL,capture_output=True,
