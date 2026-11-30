@@ -1,7 +1,7 @@
 """Select a sourced public digest highlight under the existing SWE-2 cost guard."""
 
 import argparse
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.client import HTTPException
 import json
 from pathlib import Path
@@ -14,25 +14,33 @@ class PublicHighlightCLI(DevinEvidenceCLI):
     def highlight(self):
         """The only inputs are the fixed public release endpoint and reviewed public offers."""
         now = datetime.fromtimestamp(self.clock(), BEIJING)
+        try:
+            release = release_evidence(fetch_release(), now)
+        except (ValueError, OSError, HTTPException):
+            release = None
+        return self.select_verified(now, release, public_offers(now.date()))
+
+    def select_verified(self, now, release, offers):
         today = now.date()
         rows = []
-        try:
-            tag, url, published = release_evidence(fetch_release(), now)
+        if release is not None:
+            tag, url, published = release
             if now - published <= timedelta(days=7):
                 rows.append({"id": 1, "text": f"Codex 稳定版 {tag} 已发布。",
                              "date": published.astimezone(BEIJING).date().isoformat(), "source": url})
-        except (ValueError, OSError, HTTPException):
-            pass
-        for i, offer in enumerate(public_offers(today), 2):
-            if offer.status(today) == "current":
+        for i, offer in sorted(enumerate(offers, 2), key=lambda item: item[1].ends or date.max):
+            if offer.source_status == "matched" and offer.status(today) == "current":
                 rows.append({"id": i, "text": f"{offer.plan}：{offer.benefit}。{offer.conditions}。",
                              "region": offer.region, "deadline": str(offer.ends or "未核实"),
                              "date": offer.checked.isoformat(), "source": offer.url})
         if not rows:
             return {"route": "no_evidence", "highlight": None}
-        result = self._select(tuple(rows), "Pick one public item for the daily AI brief. Prioritize a "
-            "recent stable release or a verified time-limited benefit over a standing offer. "
-            "Dates on offers indicate when the terms were checked. Never infer personal eligibility.")
+        try:
+            result = self._select(tuple(rows), "Pick one public item for the daily AI brief. Prioritize a "
+                "recent stable release or a verified time-limited benefit over a standing offer. "
+                "Dates on offers indicate when the terms were checked. Never infer personal eligibility.")
+        except (OSError, ValueError):
+            result = {"route": "local_rules", "evidence_id": rows[0]["id"]}
         selected = next(row for row in rows if row["id"] == result["evidence_id"])
         return {"route": result["route"], "highlight": selected}
 

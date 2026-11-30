@@ -194,56 +194,86 @@ def release_evidence(row, now, product="codex"):
 
 
 def release_line(row, now):
-    tag, url, published = release_evidence(row, now)
+    return _release_line(release_evidence(row, now), now)
+
+
+def _release_line(evidence, now):
+    tag, url, published = evidence
     if now - published > timedelta(days=7):
         return "近七天未见新的 Codex 稳定版。"
     return f"Codex 稳定版 {tag} · {published.astimezone(BEIJING):%m/%d}\n{url}"
 
 
-def render(now, release, offers=OFFERS):
+def render(now, release, offers=OFFERS, *, lead_id=None):
     today = now.astimezone(BEIJING).date()
-    lines = [f"{today:%m/%d} AI 早报（北京时间）", "", release, "", "订阅与额度"]
-    for offer in sorted(offers, key=lambda o: o.ends or date.max):
+    lines = [f"{today:%m/%d} AI 早报（北京时间）", ""]
+    blocks = []
+    lead = [release] if lead_id == 1 else []
+    for evidence_id, offer in sorted(enumerate(offers, 2), key=lambda item: item[1].ends or date.max):
         status = offer.status(today)
         if status == "hidden":
             continue
         if status in ("changed", "unavailable"):
             reason = "官方套餐文档已有变动" if status == "changed" else "本次未能读取官方套餐文档"
-            lines.extend([f"{offer.plan}：{reason}，权益待重新核验。", offer.url, *offer.review_urls])
+            blocks.extend([f"{offer.plan}：{reason}，权益待重新核验。", offer.url, *offer.review_urls])
             continue
         label = "已核对官方条款" if status == "current" else "待重新核验"
-        lines.extend([f"{offer.benefit}（{label}，核对日 {offer.checked}）",
+        block = [f"{offer.benefit}（{label}，核对日 {offer.checked}）",
                       f"套餐：{offer.plan}；地区：{offer.region}；条件：{offer.conditions}；"
-                      f"截止：{offer.ends or '未核实'}", offer.url])
+                      f"截止：{offer.ends or '未核实'}", offer.url]
+        if evidence_id == lead_id and status == "current" and offer.source_status == "matched":
+            lead = block
+        else:
+            blocks.extend(block)
+    if lead:
+        lines.extend(["今日要点", *lead, ""])
+    if lead_id != 1:
+        lines.extend([release, ""])
+    if blocks:
+        lines.extend(["订阅与额度", *blocks])
     return "\n".join(lines) + "\n"
 
 
-def collect(db, now, fetch, *, offers=OFFERS):
+def collect(db, now, fetch, *, offers=OFFERS, selector=None):
+    evidence = None
     try:
-        release = release_line(fetch(), now)
+        evidence = release_evidence(fetch(), now)
+        release = _release_line(evidence, now)
         quality = "ok"
     except (OSError, ValueError, http.client.HTTPException):
         release, quality = "Codex 发布来源本轮未能核实。", "partial"
     day = now.astimezone(BEIJING).date().isoformat()
+    # All external work completes before acquiring the SQLite write lock.
+    selection = selector(now, evidence, offers) if selector else None
+    lead = selection["highlight"] if selection else None
+    lead_id = lead["id"] if lead else None
     db.execute("BEGIN IMMEDIATE")
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS public_brief(
             day TEXT PRIMARY KEY, generated INTEGER NOT NULL, quality TEXT NOT NULL, body TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS brief_sections(
+            day TEXT PRIMARY KEY, release_text TEXT NOT NULL, route TEXT, lead_id INTEGER, source TEXT)""")
         stored_quality = quality
         if quality == "partial":
-            prior = db.execute("SELECT body FROM public_brief WHERE day=? AND quality='ok'", (day,)).fetchone()
-            if prior:
+            prior = db.execute("""SELECT b.body,s.release_text FROM public_brief b
+                LEFT JOIN brief_sections s USING(day) WHERE b.day=? AND b.quality='ok'""", (day,)).fetchone()
+            if prior and prior[1] is not None:
+                release, stored_quality = prior[1], "ok"
+            elif prior:
                 # Preserve the successful release section while applying today's
                 # offer checks, including the withdrawal of a changed allowance.
                 header = f"{now.astimezone(BEIJING):%m/%d} AI 早报（北京时间）\n\n"
                 prefix, marker, _ = prior[0].partition("\n\n订阅与额度\n")
                 if marker and prefix.startswith(header):
                     release, stored_quality = prefix[len(header):], "ok"
-        body = render(now, release, offers)
-        db.execute("""INSERT INTO public_brief VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET
+        body = render(now, release, offers, lead_id=lead_id)
+        written = db.execute("""INSERT INTO public_brief VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET
             generated=excluded.generated, quality=excluded.quality, body=excluded.body
             WHERE excluded.generated>=public_brief.generated
-            """, (day, int(now.timestamp()), stored_quality, body))
+            """, (day, int(now.timestamp()), stored_quality, body)).rowcount
+        if written:
+            db.execute("INSERT OR REPLACE INTO brief_sections VALUES(?,?,?,?,?)",
+                       (day, release, selection["route"] if selection else None, lead_id, lead["source"] if lead else None))
     return quality
 
 
@@ -296,12 +326,20 @@ def main(argv=None):
     parser.add_argument("--state-dir", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)
     for name in ("collect", "run"):
-        inputs = commands.add_parser(name).add_mutually_exclusive_group(required=True)
+        action = commands.add_parser(name)
+        action.add_argument("--devin-binary", type=Path, help="select the lead from verified public evidence")
+        inputs = action.add_mutually_exclusive_group(required=True)
         inputs.add_argument("--release-file", type=Path)
         inputs.add_argument("--public", action="store_true", help="read the public GitHub release API")
     commands.add_parser("publish")
     commands.add_parser("health")
     args = parser.parse_args(argv)
+    selector = None
+    if getattr(args, "devin_binary", None):
+        if not args.public or not args.devin_binary.is_absolute():
+            parser.error("--devin-binary requires --public and an absolute executable path")
+        from .public_highlight import PublicHighlightCLI
+        selector = PublicHighlightCLI(args.devin_binary).select_verified
     now = datetime.now(BEIJING)
     database = (args.state_dir / "brief.sqlite").resolve()
     target = args.state_dir / "latest.md"
@@ -315,10 +353,13 @@ def main(argv=None):
                     with args.release_file.open("rb") as stream:
                         return read_release(stream)
                 offers = public_offers(now.date()) if args.public else OFFERS
-                quality = collect(db, now, fetch_release if args.public else read_fixture, offers=offers)
+                quality = collect(db, now, fetch_release if args.public else read_fixture, offers=offers, selector=selector)
                 if args.action == "run":
                     publish(db, target, now)
                     health(db, target, now)
+                if selector:
+                    route, lead_id, source = db.execute("SELECT route,lead_id,source FROM brief_sections WHERE day=?",
+                                                       (now.date().isoformat(),)).fetchone()
             elif args.action == "publish":
                 quality = publish(db, target, now)
             else:
@@ -333,6 +374,8 @@ def main(argv=None):
                                        "documents": o.review_urls or (o.url,)}
                                       for o in offers if o.status(now.date()) in ("changed", "unavailable", "stale")]
         if args.public:
+            if selector:
+                report["lead"] = {"route": route, "evidence_id": lead_id, "source": source}
             report["offer_source_checks"] = [{"source": o.url, "status": o.source_status}
                                              for o in offers if o.source_status != "manual"]
     print(json.dumps(report, ensure_ascii=False))

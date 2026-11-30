@@ -31,6 +31,7 @@ assistant_cli/task_calendar.py
 assistant_cli/tasks.py
 assistant_cli/turn_preview.py
 deploy/check-encrypted-restore.sh
+deploy/brief_highlight_oneshot.py
 deploy/backup_archive_oneshot.py
 deploy/check-media-quota.sh
 deploy/fixture_ffmpeg.py

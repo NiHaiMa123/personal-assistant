@@ -24,6 +24,21 @@ trap 'exit 1' HUP INT TERM
 cd "$stage"
 tar -xzf -
 case "$4" in
+    brief-highlight)
+        test "$(id -u "$5")" != 0
+        modelhome=$(getent passwd "$5" | cut -d: -f6)
+        test -n "$modelhome"
+        install -d -m 0755 "$work/code" "$work/code/assistant_cli" "$work/code/deploy"
+        install -m 0444 assistant_cli/*.py "$work/code/assistant_cli/"
+        install -m 0444 deploy/brief_highlight_oneshot.py "$work/code/deploy/"
+        sudo -n systemd-run --quiet --wait --pipe --collect --service-type=oneshot \
+            -p "User=$5" -p "BindReadOnlyPaths=$work/code:/tmp/pa-brief-code" \
+            -p WorkingDirectory=/tmp/pa-brief-code -p PrivateTmp=yes -p ProtectSystem=strict \
+            -p NoNewPrivileges=yes -p TimeoutStartSec=100s -p UMask=0077 \
+            /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HOME="$modelhome" \
+            USER="$5" LOGNAME="$5" /usr/bin/python3 -B -m deploy.brief_highlight_oneshot "$6"
+        printf 'VPS public brief oneshot passed for %s\n' "$1"
+        exit 0 ;;
     media-captions)
         if ! command -v ffmpeg >/dev/null; then
             /usr/bin/python3 -B deploy/fixture_ffmpeg.py "$work/ffmpeg"
@@ -118,10 +133,18 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "media-captions"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "media-captions"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")
+    parser.add_argument("--model-binary", help="absolute VPS Devin CLI path for the public highlight")
     args = parser.parse_args(argv)
     if args.oneshot and (args.verify_public or args.verify_media_quota):
         parser.error("choose either one oneshot or the full staging checks")
+    if args.oneshot == "brief-highlight":
+        if (not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", args.model_user or "")
+                or not re.fullmatch(r"/[a-zA-Z0-9_./-]+", args.model_binary or "")):
+            parser.error("brief-highlight requires --model-user and an absolute --model-binary")
+    elif args.model_user or args.model_binary:
+        parser.error("model options apply to --oneshot brief-highlight")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]*", args.target):
         parser.error("expected an SSH alias or user@host")
     revision, archive = bundle()
@@ -131,7 +154,8 @@ def main(argv=None):
         ssh.extend(["-o", "IdentitiesOnly=yes", "-i", str(args.identity)])
     remote = shlex.join(["sh", "-c", REMOTE, "stage", revision,
                          "public" if args.verify_public else "fixture",
-                         "quota" if args.verify_media_quota else "skip", args.oneshot or "full"])
+                         "quota" if args.verify_media_quota else "skip", args.oneshot or "full",
+                         args.model_user or "", args.model_binary or ""])
     return subprocess.run([*ssh, args.target, remote], input=archive).returncode
 
 

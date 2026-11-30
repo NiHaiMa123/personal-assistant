@@ -22,3 +22,13 @@ The same account can run `python -m assistant_cli.public_highlight --binary /abs
 for one public daily brief preview. It constructs candidates locally from a recent upstream
 release and dated, reviewed public offers. The selected ID resolves to the original text, date
 and source. The output records whether the CLI or the local fallback made the selection.
+
+## 生成带要点的隔离日报
+
+在已有登录态的非 root 专用账号下运行以下命令，输出目录使用独立状态目录。
+
+    python3 -m assistant_cli.public_brief --state-dir /private/report run --public --devin-binary /absolute/path/to/devin
+
+采集器只读取一轮固定公开来源。模型候选限最近七天的已核验 Codex 稳定版和本轮官方文档匹配的有效权益。模型只返回编号；发布器将相应原始条目移到「今日要点」，保留日期、适用条件及出处。版本、费用、响应编号或调用失败时，按本地规则选择。无候选时省略要点。命令输出的 `lead.route`、`lead.evidence_id` 和 `lead.source` 记录数据库里实际保存的选择。再次采集时，条款有变的旧金额会从要点和正文中撤下。
+
+上述参数仅对 `collect` 和 `run` 的 `--public` 模式生效。VPS 可用 `deploy/stage_release.py SSH_ALIAS --oneshot brief-highlight --model-user SERVICE_USER --model-binary /absolute/path/to/devin` 从提交的源码运行一次公开日报。服务采用临时状态目录，不安装定时器。项目现有定时模板继续使用默认采集命令。
