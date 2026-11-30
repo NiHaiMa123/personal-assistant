@@ -27,6 +27,16 @@ def init(db):
 
 @contextmanager
 def transaction(db):
+    if db.in_transaction:
+        db.execute("SAVEPOINT task_edit")
+        try:
+            yield
+        except BaseException:
+            db.execute("ROLLBACK TO task_edit")
+            raise
+        finally:
+            db.execute("RELEASE task_edit")
+        return
     db.execute("BEGIN IMMEDIATE")
     with db:
         yield

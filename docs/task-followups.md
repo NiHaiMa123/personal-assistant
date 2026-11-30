@@ -19,6 +19,33 @@ reminders in themselves.
 - `python -m assistant_cli.tasks close <id> --status done --expected <revision>`
   records completion. Use `canceled` to stop regardless of outcome.
 
+## Import calendar tasks
+
+From a shell on the machine holding the calendar export, run
+`python3 -m assistant_cli.task_calendar --source planner < tasks.ics`.
+Choose one stable source name per calendar. The command uses the same local
+state location as `tasks preview`. Its output contains only aggregate counts.
+Use `python3 -m assistant_cli.tasks preview` to see the titles and IDs of
+currently actionable tasks locally.
+
+This entry accepts UTF-8 iCalendar exports up to 1 MiB. Each open VTODO
+requires a UID, SUMMARY and UTC DUE such as `20261201T010000Z`.
+The review window opens 30 minutes before the deadline by default.
+`--lead-minutes` changes the window on newly imported or revised tasks.
+Times from the export carry reported confidence. VEVENTs and embedded alarms
+are ignored. Date-only or floating deadlines, recurrences and meeting
+scheduling messages require conversion before importing. The supported
+component and property names follow [RFC 5545](https://www.rfc-editor.org/rfc/rfc5545).
+
+For updates, keep the UID and increase SEQUENCE (initial default zero).
+An old sequence is ignored. Conflicting content at the same sequence or an
+independent local edit blocks the whole batch. Omitting a task leaves it
+alone. An explicit COMPLETED or CANCELLED closes it and invalidates pending
+previews. A closure arriving first still prevents late exports from reopening
+the task. A new obligation after closure takes a new UID. SQLite commits the
+source sequence and task revisions together. The importer retains the title,
+deadline, source label and hashed identifiers required for review.
+
 A successful local reserve means only that one worker may try the send. A
 provider acceptance is not phone receipt or task completion. Ambiguous results
 are held indefinitely instead of retried, even across edits, until reconciled.

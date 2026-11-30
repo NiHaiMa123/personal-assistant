@@ -22,6 +22,7 @@ assistant_cli/reset_replay.py
 assistant_cli/reset_sources.py
 assistant_cli/review_preview.py
 assistant_cli/swe_gate.py
+assistant_cli/task_calendar.py
 assistant_cli/tasks.py
 assistant_cli/turn_preview.py
 deploy/check-encrypted-restore.sh
@@ -37,6 +38,7 @@ deploy/qq_dialogue_oneshot.py
 deploy/recovery_fixture.py
 deploy/stage-files.txt
 deploy/stage_release.py
+deploy/task_intake_oneshot.py
 deploy/systemd/pa-public-brief.service
 deploy/systemd/pa-knowledge-review.service
 deploy/systemd/pa-knowledge-review.timer

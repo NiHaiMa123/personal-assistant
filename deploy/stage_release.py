@@ -23,12 +23,18 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 cd "$stage"
 tar -xzf -
-if [ "$4" = qq-dialogue ]; then
+case "$4" in
+    qq-dialogue) drill=deploy.qq_dialogue_oneshot ;;
+    task-intake) drill=deploy.task_intake_oneshot ;;
+    full) drill= ;;
+    *) exit 2 ;;
+esac
+if [ -n "$drill" ]; then
     systemd-run --user --quiet --wait --pipe --collect --service-type=oneshot \
         --working-directory="$stage" --property=NoNewPrivileges=yes \
         --property=RestrictAddressFamilies=AF_UNIX --property=TimeoutStartSec=30s \
         /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work" TMPDIR="$work" LANG=C.UTF-8 \
-        /usr/bin/python3 -B -m deploy.qq_dialogue_oneshot
+        /usr/bin/python3 -B -m "$drill"
     printf 'VPS oneshot passed for %s\n' "$1"
     exit 0
 fi
@@ -99,7 +105,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("qq-dialogue",), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("qq-dialogue", "task-intake"), help="run just one transient service from the committed bundle")
     args = parser.parse_args(argv)
     if args.oneshot and (args.verify_public or args.verify_media_quota):
         parser.error("choose either one oneshot or the full staging checks")
