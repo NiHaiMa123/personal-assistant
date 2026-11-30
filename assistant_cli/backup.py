@@ -13,7 +13,8 @@ import time
 from .__main__ import state_path
 
 DATABASE = "assistant.sqlite3"
-STORE_FILES = {"assistant": DATABASE, "profile": "profile.sqlite3", "knowledge": "knowledge.sqlite3"}
+STORE_FILES = {"assistant": DATABASE, "profile": "profile.sqlite3", "knowledge": "knowledge.sqlite3",
+               "digest": "digest-delivery.sqlite", "qq-claims": "qq-memory-claims.sqlite"}
 MANIFEST = "manifest.json"
 GUARD_SCHEMA = """CREATE TABLE IF NOT EXISTS recovery_guard(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -46,7 +47,9 @@ def _digest(path):
 def _integrity(db, store):
     if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
         raise ValueError("SQLite integrity check failed")
-    required = {"knowledge_evidence", "knowledge_job"} if store == "knowledge" else {"memory"}
+    required = {"assistant": {"memory"}, "profile": {"memory"},
+                "knowledge": {"knowledge_evidence", "knowledge_job"},
+                "digest": {"digest_delivery"}, "qq-claims": {"qq_memory_claim"}}[store]
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     if not required.issubset(tables):
         raise ValueError("source schema does not match the selected store")
@@ -151,15 +154,15 @@ def main(argv=None):
     take.add_argument("destination", type=Path)
     take.add_argument("--revision",required=True)
     take.add_argument("--store", choices=STORE_FILES, default="assistant")
-    take.add_argument("--source", type=Path, help="explicit source path (required for a knowledge queue)")
+    take.add_argument("--source", type=Path, help="source database (required for knowledge, digest and qq-claims)")
     recover = sub.add_parser("restore")
     recover.add_argument("bundle", type=Path)
     recover.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "snapshot":
-            if args.store == "knowledge" and args.source is None:
-                raise ValueError("--source is required for a knowledge queue")
+            if args.store in {"knowledge", "digest", "qq-claims"} and args.source is None:
+                raise ValueError("--source is required for this store")
             source = args.source or state_path().with_name(STORE_FILES[args.store])
             result = snapshot(source, args.destination, revision=args.revision, store=args.store)
         else:

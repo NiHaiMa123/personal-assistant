@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from assistant_cli.backup import STORE_FILES, restore, snapshot
 if os.name == "posix":
     from deploy.qq_digest import ZONE, read_report, dispatch
     from deploy.digest_reconcile import record_result
@@ -60,3 +61,18 @@ class TestDigest(unittest.TestCase):
                 FROM digest_receipt_conflict""").fetchone(), ("not_delivered", "operator-case", "different-receipt"))
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(dispatch(db, self.now, "fixture", self.fail), "receipt_conflict")
+
+    def test_restored_ledger_blocks_even_a_day_absent_from_the_snapshot(self):
+        root = self.db.parent
+        tomorrow = self.now.replace(day=30)
+        with closing(sqlite3.connect(self.db)) as live:
+            live.execute("PRAGMA journal_mode=WAL")
+            self.assertEqual(dispatch(live, self.now, "fixture", lambda _: None), "unknown_no_receipt")
+            snapshot(self.db, root / "snapshot", store="digest", revision="a" * 40)
+            self.assertEqual(dispatch(live, tomorrow, "fixture", lambda _: "synthetic"), "accepted")
+        restore(root / "snapshot", root / "restored")
+        for day in (self.now, tomorrow):
+            with closing(sqlite3.connect(root / "restored" / STORE_FILES["digest"])) as db:
+                self.assertEqual(dispatch(db, day, "fixture", self.fail), "recovery_hold")
+                self.assertEqual(db.execute("SELECT day,state FROM digest_delivery").fetchall(),
+                                 [(self.now.date().isoformat(), "unknown")])

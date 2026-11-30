@@ -2,10 +2,12 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import sqlite3
 import unittest
 
 from assistant_cli.__main__ import connect, remember
 from assistant_cli.qq_memory import MemoryReplies
+from assistant_cli.backup import STORE_FILES, restore, snapshot
 
 
 class QQMemoryTests(unittest.TestCase):
@@ -57,3 +59,27 @@ class QQMemoryTests(unittest.TestCase):
         self.put("x" * 4000, 10)
         self.assertIn("太长", self.reply("1"))
         self.assertIn("没找到", self.reply("2", "查记忆 无记录"))
+
+    def test_restored_claims_suppress_new_messages_without_changing_receipts(self):
+        self.put("虚构记录", 10)
+        self.assertIn("虚构记录", self.reply("before"))
+        root = self.path.parent
+        snapshot(self.claims, root/"snapshot", store="qq-claims", revision="a"*40)
+        self.assertIn("虚构记录", self.reply("after"))
+        restore(root/"snapshot", root/"restored")
+        self.claims = root/"restored"/STORE_FILES["qq-claims"]
+        for message in ("before", "after", "new"):
+            self.assertIsNone(self.reply(message))
+        with closing(sqlite3.connect(self.claims)) as db:
+            self.assertEqual(db.execute("SELECT message_id FROM qq_memory_claim").fetchall(), [("before",)])
+
+    def test_restored_memory_never_replies_with_superseded_or_current_values(self):
+        self.put("旧值", 10)
+        self.put("快照时的值", 20)
+        root = self.path.parent
+        snapshot(self.path, root/"snapshot", revision="a"*40)
+        self.put("后来的值", 30)
+        restore(root/"snapshot", root/"restored")
+        self.path = root/"restored"/STORE_FILES["assistant"]
+        self.assertIsNone(self.reply("one"))
+        self.assertIsNone(self.reply("two", "查旧记忆 日报时间"))

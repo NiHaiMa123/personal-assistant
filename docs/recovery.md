@@ -22,22 +22,29 @@ during the drill; its separate data and sender are not covered by the CLI hold.
 
 The default snapshot captures the CLI database. Use `--store profile` for the
 separate profile DB and `--store knowledge --source PATH` for a knowledge queue.
+Use `--store digest --source PATH` for the daily delivery ledger and
+`--store qq-claims --source PATH` for the memory bridge's request IDs.
+Restore each ledger to its own new directory. The recovery-aware digest
+sender skips every day while held, including dates absent from the snapshot.
+The memory bridge suppresses replies if its request ledger or its memory
+database is held. A missing receipt continues to mean an unknown outcome.
 Each store gets its own new bundle and quarantine directory. Older format-1
 main-store bundles remain readable. Each SQLite snapshot is consistent on its
 own; stop writers when a single cross-store cut is required. Restored profiles
 are withheld from dialogue. Restored queues refuse imports, claims and old
 worker acknowledgements.
 
-`sh deploy/check-encrypted-restore.sh` rehearses three synthetic WAL stores.
+`sh deploy/check-encrypted-restore.sh` rehearses five synthetic WAL stores.
 It uses disposable GnuPG keyrings, encrypts for the test recipient, checks the
 sender cannot decrypt, decrypts as the recipient, restores into new directories
 and checks held work. It runs on one machine and cleans up its test material.
 Actual off-server storage, key custody, deletions and state after the snapshot
 require separate validation.
 
-A full service recovery plan separately
-inventories the QQ read-only memory, dedup and delivery records, public-source
-collector baselines, service configuration and reinstallable code. Reissue
+A full service recovery plan must map the actual paths of the QQ read-only
+memory, dedup and delivery records, public-source collector baselines, service
+configuration and reinstallable code. Use the verified recovery-aware binaries
+in quarantine. Existing production binaries may predate these guards. Reissue
 credentials separately rather than putting them in a general backup. Choose a
 user-controlled encrypted off-server destination and test restoration before
 relying on it. Confirm one primary sender and stage rollback. Never commit data,

@@ -48,6 +48,11 @@ def dispatch(db, now, body, sender):
     if not body:
         return "skipped_not_fresh"
     day = now.astimezone(ZONE).date().isoformat()
+    # This script is also installed standalone on the sender. Old delivery
+    # ledgers can be missing an acceptance that happened after the snapshot.
+    guard = db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='recovery_guard'").fetchone()
+    if guard and db.execute("SELECT 1 FROM recovery_guard").fetchone():
+        return "recovery_hold"
     db.execute("""CREATE TABLE IF NOT EXISTS digest_delivery(
         day TEXT PRIMARY KEY, state TEXT NOT NULL, attempted TEXT NOT NULL,
         receipt TEXT)""")
@@ -121,7 +126,7 @@ def main():
     with closing(sqlite3.connect(STATE / "digest-delivery.sqlite", timeout=5)) as db:
         result = dispatch(db, now, body, lambda content: asyncio.run(send(content, owner, cfg)))
     print("QQ digest " + result, flush=True)
-    return 0 if result in {"accepted","skipped_duplicate"} else 3
+    return 0 if result in {"accepted","skipped_duplicate","recovery_hold"} else 3
 
 
 if __name__ == "__main__":

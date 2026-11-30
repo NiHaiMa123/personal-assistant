@@ -6,6 +6,7 @@ import re
 import sqlite3
 
 from .context import build_context
+from .backup import on_recovery_hold
 
 _UNAVAILABLE = "记忆暂时不可用，请稍后再试。"
 _COMMAND = re.compile(r"(查记忆|查旧记忆) ([^\s\x00-\x1f]{1,48})")
@@ -27,6 +28,8 @@ class MemoryReplies:
             return None
         try:
             with closing(sqlite3.connect(self.receipts, timeout=1)) as receipt, receipt:
+                if on_recovery_hold(receipt):
+                    return None
                 receipt.execute("""CREATE TABLE IF NOT EXISTS qq_memory_claim(
                     message_id TEXT PRIMARY KEY, claimed INTEGER NOT NULL)""")
                 receipt.execute("DELETE FROM qq_memory_claim WHERE claimed<?", (now - 7 * 86400,))
@@ -40,6 +43,8 @@ class MemoryReplies:
         try:
             uri = self.path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+                if on_recovery_hold(db):
+                    return None
                 db.row_factory = sqlite3.Row
                 result = build_context(db, scope=self.scope, query=key, focus=key,
                                        prior=prior, now=now, max_bytes=2400)
