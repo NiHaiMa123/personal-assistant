@@ -5,6 +5,7 @@ __pycache__/
 .env.*
 *.pem
 *.key
+*.gpg
 *secret*
 *credential*
 *.db

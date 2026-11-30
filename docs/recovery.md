@@ -67,6 +67,21 @@ the restored application guards. Both sides remove their temporary material.
 Permanent off-server storage, long-term key custody and production cutover
 still require their own validation.
 
+## 交给长期接收方保管
+
+Linux 上的 `assistant_cli.backup_archive` 可复用接收方自己的 GnuPG 加密公钥。接收方保管私钥，用独立渠道向创建备份的人确认完整主密钥指纹。发送端只需公钥文件及已核对的指纹。[GnuPG 公钥文件收件人](https://ftp.gnupg.org/documentation/manuals/gnupg/GPG-Key-related-Options.html)
+
+1. 在仓库外准备私有 JSON 对象，把 `assistant`、`profile`、`knowledge`、`digest`、`qq-claims` 各自映射到一个明确核对过的绝对数据库路径。主库和画像库共用记忆表结构，需人工确认各自用途。每库单独生成 SQLite 一致快照；需要跨库同一时点时，先安排停写。
+2. 在发送端运行以下命令。成功后新目录里只有 `backup.gpg`。把标准输出的回执单独保管，包含密文 SHA-256、接收方指纹及 Git 提交号。操作者自行选择保管位置和传输方式；命令只生成本地文件。
+
+       python3 -m assistant_cli.backup_archive seal --sources /private/store-paths.json --recipient-key /private/recipient.pub --fingerprint "$RECIPIENT_FINGERPRINT" --revision "$REVISION" --destination /private/new-sealed-directory
+
+3. 接收端使用可信回执中的校验值和提交号。配有私钥的 GnuPG 需能正常解密，可由接收方自己的 agent 解锁私钥。命令成功后，五个库一起出现在新目录的 `stores/<库名>/` 下，每个库都带恢复隔离标记。
+
+       python3 -m assistant_cli.backup_archive restore --archive /private/backup.gpg --sha256 "$RECEIPT_SHA256" --revision "$REVISION" --keyring /private/receiver-gnupg --destination /private/new-quarantine
+
+两端均需要 Python 3.11+、SQLite 和 GnuPG。临时目录会存放明文快照或解包内容，应位于本机私有磁盘并预留几份原库的空间。正常退出或可处理的错误会清理临时文件；主机断电或被强制终止后，恢复操作前应检查私有临时目录与未完成的输出目录。明文 tar 默认上限 512 MiB，可用 `--max-mib` 调整。密文校验值需来自可信交接记录；只持有公钥的人也能制作发往该接收方的密文。生产密钥托管和实际保管位置仍由所有者确定。
+
 A full service recovery plan must map the actual paths of the QQ read-only
 memory, dedup and delivery records, public-source collector baselines, service
 configuration and reinstallable code. Use the verified recovery-aware binaries

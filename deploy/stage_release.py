@@ -35,6 +35,7 @@ case "$4" in
     qq-dialogue) drill=deploy.qq_dialogue_oneshot ;;
     profile-dialogue) drill=deploy.profile_dialogue_oneshot ;;
     reset-thread) drill=deploy.reset_thread_oneshot ;;
+    backup-archive) drill=deploy.backup_archive_oneshot ;;
     task-intake) drill=deploy.task_intake_oneshot ;;
     plan-terms) drill=deploy.terms_oneshot ;;
     phone-location) drill=deploy.phone_location_oneshot ;;
@@ -45,7 +46,7 @@ if [ -n "$drill" ]; then
     systemd-run --user --quiet --wait --pipe --collect --service-type=oneshot \
         --working-directory="$stage" --property=NoNewPrivileges=yes \
         --property=RestrictAddressFamilies=AF_UNIX --property=TimeoutStartSec=30s \
-        /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work" TMPDIR="$work" LANG=C.UTF-8 \
+        /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work" TMPDIR="$work" LANG=C.UTF-8 PA_STAGE_REVISION="$1" \
         /usr/bin/python3 -B -m "$drill"
     printf 'VPS oneshot passed for %s\n' "$1"
     exit 0
@@ -117,7 +118,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("qq-dialogue", "profile-dialogue", "reset-thread", "task-intake", "plan-terms", "phone-location", "media-captions"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "media-captions"), help="run just one transient service from the committed bundle")
     args = parser.parse_args(argv)
     if args.oneshot and (args.verify_public or args.verify_media_quota):
         parser.error("choose either one oneshot or the full staging checks")

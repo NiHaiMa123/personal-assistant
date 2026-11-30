@@ -5,27 +5,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tarfile
 from tempfile import TemporaryDirectory
 
-from assistant_cli.backup import MANIFEST, STORE_FILES
+from assistant_cli.backup_archive import unpack as unpack_snapshots
 
 
 def unpack(archive, destination):
-    files = {f"{store}/{name}" for store, filename in STORE_FILES.items() for name in (filename, MANIFEST)}
-    with tarfile.open(archive, "r:") as tar:
-        for member in tar:
-            if member.isdir() and member.name in STORE_FILES:
-                continue
-            if not member.isfile() or member.name not in files or not 0 < member.size <= 4 * 1024 * 1024:
-                raise ValueError("unexpected synthetic archive contents")
-            files.remove(member.name)
-            path = destination / member.name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(member) as source, path.open("xb") as out:
-                shutil.copyfileobj(source, out)
-    if files:
-        raise ValueError("incomplete synthetic archive")
+    unpack_snapshots(archive, destination, member_limit=4 * 1024 * 1024)
 
 
 def run(target, identity, gpg):

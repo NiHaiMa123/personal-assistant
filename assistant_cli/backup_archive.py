@@ -1,0 +1,207 @@
+"""Seal five explicit SQLite stores for custody and restore a checked archive into quarantine."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory, gettempdir
+
+from . import backup
+
+MIB = 1024 * 1024
+
+
+def unpack(archive, destination, *, member_limit):
+    expected = {f"{s}/{n}" for s, name in backup.STORE_FILES.items() for n in (name, backup.MANIFEST)}
+    with tarfile.open(archive, "r:") as tar:
+        for member in tar:
+            if member.isdir() and member.name in backup.STORE_FILES:
+                continue
+            if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.name not in expected
+                    or not 0 < member.size <= member_limit
+                    or (member.name.endswith("/" + backup.MANIFEST) and member.size > 16384)):
+                raise ValueError("unexpected snapshot archive member")
+            expected.remove(member.name)
+            path = destination / member.name
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tar.extractfile(member) as stream, path.open("xb") as out:
+                shutil.copyfileobj(stream, out)
+    if expected:
+        raise ValueError("incomplete snapshot archive")
+
+
+@contextmanager
+def output_directory(path):
+    scratch = Path(gettempdir()).resolve()
+    if scratch.is_relative_to(Path(__file__).resolve().parents[1]) or scratch.is_relative_to(Path(path).resolve()):
+        raise ValueError("use private temporary storage outside the checkout and destination")
+    destination = backup._directory(path)
+    try:
+        yield destination
+    finally:
+        # Remove only an empty reservation. Never overwrite or clean existing archives.
+        try:
+            destination.rmdir()
+        except OSError:
+            pass
+
+
+def gpg(args, *, output=None):
+    result = subprocess.run(["gpg", "--no-options", "--batch", "--no-auto-key-retrieve", "--disable-dirmngr", *args], stdin=subprocess.DEVNULL,
+                            stdout=output if output else subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180)
+    if result.returncode:
+        raise ValueError("GnuPG operation failed; check the key and agent availability")
+    return result.stdout
+
+
+def public_key(path, expected, work):
+    if not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", expected):
+        raise ValueError("supply the full fingerprint independently confirmed by the receiver")
+    with path.open("rb") as src:
+        key = src.read(MIB + 1)
+    if len(key) > MIB or not key:
+        raise ValueError("invalid recipient key size")
+    # Use precisely the bytes we inspected even if the supplied key file changes.
+    keyfile = work / "recipient.key"
+    keyfile.write_bytes(key)
+    home = work / "sender"
+    home.mkdir(mode=0o700)
+    options = ["--homedir", str(home), "--no-autostart", "--no-keyring"]
+    listing = gpg([*options, "--with-colons", "--show-keys", str(keyfile)]).splitlines()
+    fingerprints = []
+    primary = False
+    for line in listing:
+        fields = line.split(b":")
+        if fields[0] in (b"sec", b"ssb"):
+            raise ValueError("sender requires a public key export")
+        if fields[0] in (b"pub", b"sub"):
+            primary = fields[0] == b"pub"
+        elif fields[0] == b"fpr" and primary:
+            fingerprints.append(fields[9].decode("ascii"))
+            primary = False
+    if fingerprints != [expected.upper()]:
+        raise ValueError("recipient key does not match the pinned primary fingerprint")
+    return [*options, "--recipient-file", str(keyfile)]
+
+
+def seal(sources, destination, revision, keyfile, fingerprint, limit):
+    if not isinstance(sources, dict) or sources.keys() != backup.STORE_FILES.keys():
+        raise ValueError("supply exactly the five named stores")
+    if not all(isinstance(p, str) and Path(p).is_absolute() for p in sources.values()):
+        raise ValueError("supply absolute local database paths")
+    paths = [Path(p) for p in sources.values()]
+    if any(p.samefile(q) for i, p in enumerate(paths) for q in paths[:i]):
+        raise ValueError("each store requires a distinct database")
+    with output_directory(destination) as dest, TemporaryDirectory(prefix="pa-seal-") as tmp:
+        work = Path(tmp)
+        recipient = public_key(keyfile, fingerprint, work)
+        archive = work / "snapshots.tar"
+        with tarfile.open(archive, "x:", format=tarfile.USTAR_FORMAT) as tar:
+            for store, name in backup.STORE_FILES.items():
+                bundle = work / store
+                backup.snapshot(sources[store], bundle, store=store, revision=revision)
+                for filename in (name, backup.MANIFEST):
+                    path = bundle / filename
+                    if tar.offset + path.stat().st_size + 512 > limit:
+                        raise ValueError("snapshot archive exceeds configured size")
+                    tar.add(path, arcname=f"{store}/{filename}", recursive=False)
+        if archive.stat().st_size > limit:
+            raise ValueError("snapshot archive exceeds configured size")
+        partial = dest / ".sealing"
+        try:
+            with backup._private_file(partial).open("wb") as out:
+                gpg([*recipient, "--output", "-", "--encrypt", str(archive)], output=out)
+                out.flush()
+                os.fsync(out.fileno())
+            digest = backup._digest(partial)
+            partial.rename(dest / "backup.gpg")
+        finally:
+            partial.unlink(missing_ok=True)
+    return {"status": "sealed", "stores": len(paths), "revision": revision,
+            "recipient": fingerprint.upper(), "sha256": digest}
+
+
+def recover(archive, destination, revision, checksum, keyring, limit):
+    if not re.fullmatch(r"[0-9a-f]{64}", checksum) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("expected a ciphertext SHA-256 and full code revision")
+    if not keyring.is_dir():
+        raise ValueError("recipient keyring not found")
+    with output_directory(destination) as dest, TemporaryDirectory(prefix="pa-open-") as tmp:
+        work = Path(tmp)
+        cipher = work / "received.gpg"
+        digest = hashlib.sha256()
+        cipher_limit = limit + max(MIB, limit // 50)
+        with archive.open("rb") as src, cipher.open("xb") as out:
+            while block := src.read(MIB):
+                if out.tell() + len(block) > cipher_limit:
+                    raise ValueError("ciphertext exceeds configured size")
+                digest.update(block)
+                out.write(block)
+        if digest.hexdigest() != checksum:
+            raise ValueError("ciphertext differs from the handoff receipt")
+        plain = work / "snapshots.tar"
+        with plain.open("xb") as out:
+            gpg(["--homedir", str(keyring.resolve()), "--max-output", str(limit),
+                 "--output", "-", "--decrypt", str(cipher)], output=out)
+        if plain.stat().st_size > limit:
+            raise ValueError("snapshot archive exceeds configured size")
+        unpack(plain, work / "unpacked", member_limit=limit)
+        # Only publish the complete guarded set, on the destination filesystem.
+        with TemporaryDirectory(prefix=".restoring-", dir=dest) as staging:
+            prepared = Path(staging) / "stores"
+            prepared.mkdir(mode=0o700)
+            for store in backup.STORE_FILES:
+                bundle = work / "unpacked" / store
+                manifest = json.loads((bundle / backup.MANIFEST).read_bytes())
+                if not isinstance(manifest, dict) or manifest.get("code_revision") != revision:
+                    raise ValueError("snapshot revision differs from the handoff receipt")
+                selected = "assistant" if manifest.get("format") == 1 else manifest.get("store")
+                if selected != store:
+                    raise ValueError("snapshot store does not match archive member")
+                backup.restore(bundle, prepared / store)
+            prepared.rename(dest / "stores")
+    return {"status": "review_only", "stores": len(backup.STORE_FILES), "revision": revision}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    pack = commands.add_parser("seal")
+    pack.add_argument("--sources", type=Path, required=True, help="private JSON object of five absolute paths")
+    pack.add_argument("--recipient-key", type=Path, required=True)
+    pack.add_argument("--fingerprint", required=True)
+    open_cmd = commands.add_parser("restore")
+    open_cmd.add_argument("--archive", type=Path, required=True)
+    open_cmd.add_argument("--sha256", required=True)
+    open_cmd.add_argument("--keyring", type=Path, required=True)
+    for cmd in (pack, open_cmd):
+        cmd.add_argument("--revision", required=True)
+        cmd.add_argument("--destination", type=Path, required=True, help="new directory outside the checkout")
+        cmd.add_argument("--max-mib", type=int, default=512, help="maximum plaintext tar size")
+    args = parser.parse_args(argv)
+    if args.max_mib < 1:
+        parser.error("size limit must be positive")
+    try:
+        if args.command == "seal":
+            with args.sources.open("rb") as stream:
+                raw = stream.read(16385)
+            if len(raw) > 16384:
+                raise ValueError("source map too large")
+            result = seal(json.loads(raw), args.destination, args.revision, args.recipient_key,
+                          args.fingerprint, args.max_mib * MIB)
+        else:
+            result = recover(args.archive, args.destination, args.revision, args.sha256,
+                             args.keyring, args.max_mib * MIB)
+    except (OSError, ValueError, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError) as exc:
+        parser.exit(2, f"archive operation failed: {exc}\n")
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
