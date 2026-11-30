@@ -168,6 +168,9 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
                 text = f"这次没能读取官方条款，{label}待核实。"
             result["public_answer"] = {"status": "confirmed" if offer.source_status == "matched" else "unverified",
                                        "text": text, "source": offer.url}
+            references = knowledge_terms.reference_urls(offer)
+            if references:
+                result["public_answer"]["citations"] = [{"url": url} for url in references]
             if review_db is not None and review_id is not None and offer.source_status != "matched":
                 result["review"] = queue_missing(review_db, knowledge_terms.PAIRS[detected_product], review_id, observed)
         else:

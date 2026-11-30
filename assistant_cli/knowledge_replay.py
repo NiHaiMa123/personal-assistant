@@ -35,6 +35,10 @@ def init(db):
             product TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, status TEXT NOT NULL,
             finding TEXT, source TEXT NOT NULL, terms_digest TEXT
         );
+        CREATE TABLE IF NOT EXISTS public_plan_reference (
+            product TEXT NOT NULL REFERENCES public_plan_check(product), url TEXT NOT NULL,
+            PRIMARY KEY(product,url)
+        );
     """)
 
 

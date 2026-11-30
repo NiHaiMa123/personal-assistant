@@ -26,6 +26,9 @@ _GOOGLE_PRO_CREDITS = re.compile(
     r"|(?:的)?(?:每月)?(?:云额度|云积分|cloud\s*credits)\s*(?:是多少|有多少|怎么领取))")
 _GEMINI_API_FREE = re.compile(
     r"(?:请问\s*)?gemini\s*(?:developer\s*)?api\s*(?:有免费(?:层|额度)吗|(?:的)?免费层(?:有什么限制|能免费用吗))")
+_JETBRAINS_STUDENT = re.compile(
+    r"(?:请问\s*)?jetbrains\s*(?:学生包|学生许可|student\s+pack)\s*"
+    r"(?:谁(?:能|可以)申请|(?:的)?申请条件是什么|(?:能|可以)商用吗|(?:能|可以)续期吗|怎么续期|包含哪些工具)")
 
 
 def read_question(query):
@@ -50,6 +53,8 @@ def read_question(query):
         intent, product = "plan_allowance", "google-ai-pro"
     elif _GEMINI_API_FREE.fullmatch(question):
         intent, product = "plan_allowance", "gemini-api-free"
+    elif _JETBRAINS_STUDENT.fullmatch(question):
+        intent, product = "plan_allowance", "jetbrains-student"
     elif re.match(r"(?:请|帮我|请帮我)?(?:改写|翻译|润色|续写)", question):
         intent = "rewrite"
     elif question in {"你好", "您好", "早上好", "晚上好", "嗨"}:
