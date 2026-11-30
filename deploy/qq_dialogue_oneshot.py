@@ -31,6 +31,8 @@ def main():
         with closing(connect(memory)) as db:
             old = remember(db, **params, value="08:30，暂定", now=now-30)
         assert message("one", "集合时间？", chat_scope="group") is None
+        assert message("hello", "你好").startswith("你好。")
+        assert message("hello", "你好") is None
         first = message("one", "集合时间？")
         assert first == f"暂定 08:30 集合。\n记录 {old} · 虚构日程"
         with closing(connect(memory)) as db:

@@ -78,7 +78,7 @@ class MemoryReplies:
                 follow = bool(_FOLLOW.fullmatch(text))
             if follow:
                 intent = "recall_previous" if re.search("原来|之前是|上一版", text) else "recall_change"
-            if not selection and ((not product and intent not in _RECALL) or
+            if not selection and ((not product and intent not in _RECALL and intent != "greeting") or
                     (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text))):
                 self._leave_topic(owner, mid, now)
                 return None
@@ -132,6 +132,8 @@ class MemoryReplies:
                 db.execute("BEGIN")
                 if on_recovery_hold(db):
                     return None
+                if intent == "greeting":
+                    return "你好。可以问我“日报时间？”，也可以发“日报”看今天的内容。"
                 if profile_command:
                     # Reserve the message durably before changing the separate
                     # profile store. A crash must not replay an old proposal.

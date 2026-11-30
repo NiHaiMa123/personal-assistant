@@ -1,0 +1,32 @@
+"""Update only the existing owner-memory hook in a private copy of the live entry."""
+import ast
+import sys
+from pathlib import Path
+
+
+def prepare(entry, release, destination):
+    source = entry.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    hook, = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "memory_reply"]
+    if isinstance(hook.body[0], ast.If):
+        guard = hook.body[0]
+        expected = ast.parse("not event.content.strip().startswith(('查记忆 ', '查旧记忆 '))", mode="eval").body
+        if ast.dump(guard.test) != ast.dump(expected) or ast.unparse(guard.body[0]) != "return None" or guard.orelse or len(guard.body) != 1:
+            raise ValueError("unexpected QQ memory guard")
+        hook.body.pop(0)
+    root, = [n for n in ast.walk(hook) if isinstance(n, ast.Assign) and
+             any(isinstance(t, ast.Name) and t.id == "package_root" for t in n.targets)]
+    constructor, = [n for n in ast.walk(hook) if isinstance(n, ast.Call) and ast.unparse(n.func) == "MemoryReplies"]
+    if not isinstance(root.value, ast.Constant) or len(constructor.args) != 2:
+        raise ValueError("unexpected QQ hook layout")
+    root.value = ast.Constant(str(release))
+    if not any(arg.arg == "dialogue_session" for arg in constructor.keywords):
+        constructor.keywords.append(ast.keyword(arg="dialogue_session", value=ast.Constant("owner-c2c")))
+    lines = source.splitlines(keepends=True)
+    updated = "".join(lines[:hook.lineno-1]) + ast.unparse(hook) + "\n" + "".join(lines[hook.end_lineno:])
+    compile(updated, str(entry), "exec")
+    destination.write_text(updated, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    prepare(*(Path(arg) for arg in sys.argv[1:]))

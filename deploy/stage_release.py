@@ -86,6 +86,7 @@ if [ -n "$drill" ]; then
         /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work" TMPDIR="$work" LANG=C.UTF-8 PA_STAGE_REVISION="$1" \
         /usr/bin/python3 -B -m "$drill"
     printf 'VPS oneshot passed for %s\n' "$1"
+    if [ "${8:-}" = activate-qq ]; then sh deploy/enable-qq-dialogue.sh "$1"; fi
     exit 0
 fi
 sh deploy/check-stage.sh
@@ -157,8 +158,12 @@ def main(argv=None):
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
     parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "history-review", "backup-archive", "task-intake", "plan-terms", "public-plan-dialogue", "phone-location", "location-pairing", "media-captions", "caption-handoff"), help="run just one transient service from the committed bundle")
     parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")
+    parser.add_argument("--activate-qq-dialogue", action="store_true",
+                        help="activate the owner dialogue hook after its oneshot and verify the QQ gateway")
     parser.add_argument("--model-binary", help="absolute VPS Devin CLI path for the public highlight")
     args = parser.parse_args(argv)
+    if args.activate_qq_dialogue and args.oneshot != "qq-dialogue":
+        parser.error("live QQ activation requires --oneshot qq-dialogue")
     if args.oneshot and (args.verify_public or args.verify_media_quota):
         parser.error("choose either one oneshot or the full staging checks")
     if args.oneshot == "brief-highlight":
@@ -177,7 +182,8 @@ def main(argv=None):
     remote = shlex.join(["sh", "-c", REMOTE, "stage", revision,
                          "public" if args.verify_public else "fixture",
                          "quota" if args.verify_media_quota else "skip", args.oneshot or "full",
-                         args.model_user or "", args.model_binary or "", str(len(archive))])
+                         args.model_user or "", args.model_binary or "", str(len(archive)),
+                         "activate-qq" if args.activate_qq_dialogue else "stage"])
     if args.oneshot == "caption-handoff":
         sys.path.insert(0, str(ROOT))
         from deploy.caption_handoff_oneshot import send_fixture

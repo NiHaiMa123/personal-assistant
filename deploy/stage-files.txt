@@ -50,6 +50,8 @@ deploy/dialogue_samples.py
 deploy/offhost_restore.py
 deploy/qq_digest.py
 deploy/qq_dialogue_oneshot.py
+deploy/enable-qq-dialogue.sh
+deploy/prepare_qq_entry.py
 deploy/profile_dialogue_oneshot.py
 deploy/reset_thread_oneshot.py
 deploy/terms_oneshot.py
