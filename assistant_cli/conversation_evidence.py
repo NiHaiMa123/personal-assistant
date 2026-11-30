@@ -3,8 +3,10 @@ import argparse
 from contextlib import closing, contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 import time
 from uuid import uuid4
@@ -35,6 +37,9 @@ def init(db):
         CREATE TABLE IF NOT EXISTS grant_pair(
             grant_id TEXT NOT NULL REFERENCES evidence_grant(id) ON DELETE CASCADE,
             topic TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY(grant_id,topic,version));
+        CREATE TABLE IF NOT EXISTS history_checkpoint(
+            grant_id TEXT PRIMARY KEY REFERENCES evidence_grant(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL, source_cursor TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS conversation_pair(
             grant_id TEXT NOT NULL, ref_hash TEXT NOT NULL, topic TEXT NOT NULL, version TEXT NOT NULL,
             PRIMARY KEY(grant_id,ref_hash),
@@ -44,12 +49,14 @@ def init(db):
 
 
 @contextmanager
-def _transaction(db, now):
+def _transaction(db, now=None):
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if now is None:
+            now = int(time.time())
         db.execute("DELETE FROM evidence_grant WHERE until<=?", (now,))
         db.execute("DELETE FROM conversation_item WHERE expires<=?", (now,))
-        yield
+        yield now
 
 
 def grant(db, scope, channel, *, since, until, retention, products, now, pairs=()):
@@ -88,7 +95,14 @@ def _ref_hash(grant_id, reference):
     return hashlib.sha256((grant_id + "\0" + reference).encode()).hexdigest()
 
 
-def ingest(db, grant_id, record, now):
+def ingest(db, grant_id, record, now=None):
+    with _transaction(db, now) as checked:
+        allowed = db.execute("SELECT * FROM evidence_grant WHERE id=?", (grant_id,)).fetchone()
+        return _ingest_record(db, allowed, record, checked) if allowed else "inactive"
+
+
+def _ingest_record(db, allowed, record, now):
+    grant_id = allowed["id"]
     if not isinstance(record, dict) or set(record) not in (
             {"reference", "summary", "observed"}, {"reference", "summary", "observed", "product", "signal"},
             {"reference", "summary", "observed", "topic", "version", "signal"}):
@@ -105,34 +119,30 @@ def ingest(db, grant_id, record, now):
         raise ValueError("unsupported review signal")
     if "product" in record and (not isinstance(product, str) or product not in PUBLIC_PAIRS):
         raise ValueError("unsupported public review request")
-    with _transaction(db, now):
-        allowed = db.execute("SELECT * FROM evidence_grant WHERE id=?", (grant_id,)).fetchone()
-        if not allowed:
-            return "inactive"
-        if product and product not in json.loads(allowed["products"]):
-            return "outside_scope"
-        if topic and not db.execute("SELECT 1 FROM grant_pair WHERE grant_id=? AND topic=? AND version=?",
-                                    (grant_id, topic, version)).fetchone():
-            return "outside_scope"
-        expires = min(allowed["until"], observed + allowed["retention"])
-        if not allowed["since"] <= observed <= now < expires:
-            return "outside_window"
-        prior = db.execute("""SELECT reference,summary,observed,product,signal,topic,version FROM conversation_item
-            LEFT JOIN conversation_pair USING (grant_id,ref_hash) WHERE grant_id=? AND ref_hash=?""",
-            (grant_id, digest)).fetchone()
-        fields = (reference, summary, observed, product, signal)
-        if prior:
-            if prior["reference"] is None:
-                return "forgotten"
-            if tuple(prior) != (*fields, topic, version):
-                raise ValueError("changed evidence requires a distinct reference")
-            return "already_recorded"
-        db.execute("""INSERT INTO conversation_item
-            (grant_id,ref_hash,reference,summary,observed,product,signal,expires,public_id)
-            VALUES(?,?,?,?,?,?,?,?,?)""", (grant_id, digest, *fields, expires, uuid4().hex if signal else None))
-        if topic:
-            db.execute("INSERT INTO conversation_pair VALUES(?,?,?,?)", (grant_id, digest, topic, version))
-        return "recorded"
+    if product and product not in json.loads(allowed["products"]):
+        return "outside_scope"
+    if topic and not db.execute("SELECT 1 FROM grant_pair WHERE grant_id=? AND topic=? AND version=?",
+                                (grant_id, topic, version)).fetchone():
+        return "outside_scope"
+    expires = min(allowed["until"], observed + allowed["retention"])
+    if not allowed["since"] <= observed <= now < expires:
+        return "outside_window"
+    prior = db.execute("""SELECT reference,summary,observed,product,signal,topic,version FROM conversation_item
+        LEFT JOIN conversation_pair USING (grant_id,ref_hash) WHERE grant_id=? AND ref_hash=?""",
+        (grant_id, digest)).fetchone()
+    fields = (reference, summary, observed, product, signal)
+    if prior:
+        if prior["reference"] is None:
+            return "forgotten"
+        if tuple(prior) != (*fields, topic, version):
+            raise ValueError("changed evidence requires a distinct reference")
+        return "already_recorded"
+    db.execute("""INSERT INTO conversation_item
+        (grant_id,ref_hash,reference,summary,observed,product,signal,expires,public_id)
+        VALUES(?,?,?,?,?,?,?,?,?)""", (grant_id, digest, *fields, expires, uuid4().hex if signal else None))
+    if topic:
+        db.execute("INSERT INTO conversation_pair VALUES(?,?,?,?)", (grant_id, digest, topic, version))
+    return "recorded"
 
 
 def show(db, grant_id, reference, now):
@@ -141,6 +151,94 @@ def show(db, grant_id, reference, now):
             WHERE grant_id=? AND ref_hash=? AND reference IS NOT NULL""",
             (grant_id, _ref_hash(grant_id, reference))).fetchone()
         return dict(row) if row else None
+
+
+def _checkpoint(db, grant_id):
+    row = db.execute("SELECT revision,source_cursor FROM history_checkpoint WHERE grant_id=?",
+                     (grant_id,)).fetchone()
+    return {"revision": row[0], "cursor": row[1]} if row else {"revision": 0, "cursor": None}
+
+
+def checkpoint(db, grant_id):
+    with _transaction(db):
+        if not db.execute("SELECT 1 FROM evidence_grant WHERE id=?", (grant_id,)).fetchone():
+            return {"status": "inactive"}
+        return {"status": "active", **_checkpoint(db, grant_id)}
+
+
+def ingest_page(db, grant_id, page):
+    if not isinstance(page, dict) or set(page) != {"revision", "after", "next", "records"}:
+        raise ValueError("expected revision, after, next and records")
+    revision, after, next_cursor, records = (page[k] for k in ("revision", "after", "next", "records"))
+    if (type(revision) is not int or revision < 0 or (after is not None and not valid_label(after))
+            or not valid_label(next_cursor) or next_cursor == after
+            or not isinstance(records, list) or len(records) > queue.BATCH_SIZE):
+        raise ValueError("invalid checkpoint or oversized page")
+    with _transaction(db) as now:
+        allowed = db.execute("SELECT * FROM evidence_grant WHERE id=?", (grant_id,)).fetchone()
+        if not allowed:
+            return {"status": "inactive"}
+        current = _checkpoint(db, grant_id)
+        if revision != current["revision"] or after != current["cursor"]:
+            return {"status": "stale_cursor", **current}
+        counts = {}
+        for record in records:
+            status = _ingest_record(db, allowed, record, now)
+            if status == "outside_window" and record["observed"] > now:
+                raise ValueError("record is in the future; retry the page later")
+            counts[status] = counts.get(status, 0) + 1
+        db.execute("""INSERT INTO history_checkpoint VALUES(?,?,?) ON CONFLICT(grant_id)
+            DO UPDATE SET revision=excluded.revision,source_cursor=excluded.source_cursor""",
+            (grant_id, revision + 1, next_cursor))
+        return {"status": "advanced", "revision": revision + 1, "cursor": next_cursor, "counts": counts}
+
+
+def _log_cursor(stream, offset):
+    info = os.fstat(stream.fileno())
+    if info.st_size < offset:
+        raise ValueError("history export was truncated")
+    start = max(0, offset - 4096)
+    stream.seek(start)
+    tail = stream.read(offset - start)
+    if len(tail) != offset - start:
+        raise ValueError("history export changed during read")
+    marker = hashlib.sha256(f"{info.st_dev}:{info.st_ino}:".encode() + tail).hexdigest()
+    return f"log1:{offset}:{marker}"
+
+
+def import_log(db, grant_id, path):
+    """Read one page of a local append-only UTF-8 JSONL export."""
+    current = checkpoint(db, grant_id)
+    if current["status"] != "active":
+        return current
+    cursor = current["cursor"]
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("expected a regular JSONL export file")
+        if cursor is not None:
+            parts = cursor.split(":")
+            if len(parts) != 3 or parts[0] != "log1" or not parts[1].isascii() or not parts[1].isdigit():
+                raise ValueError("checkpoint is not for a local export")
+            offset = int(parts[1])
+            if _log_cursor(stream, offset) != cursor:
+                raise ValueError("history export changed at the checkpoint")
+        records = []
+        end = stream.tell()
+        status = "caught_up"
+        for _ in range(queue.BATCH_SIZE):
+            line = stream.readline(4097)
+            if len(line) > 4096:
+                raise ValueError("export record exceeds 4 KiB")
+            if not line.endswith(b"\n"):
+                status = "partial_line" if line else "caught_up"
+                break
+            records.append(json.loads(line.decode("utf-8")))
+            end = stream.tell()
+        if not records:
+            return {**current, "status": status}
+        next_cursor = _log_cursor(stream, end)
+    return ingest_page(db, grant_id, {"revision": current["revision"], "after": cursor,
+                                      "next": next_cursor, "records": records})
 
 
 def forget(db, grant_id, reference, now):
@@ -191,13 +289,15 @@ def main(argv=None):
         permit.add_argument("--"+field, required=True, type=int)
     permit.add_argument("--product", choices=PUBLIC_PAIRS, action="append", default=[])
     permit.add_argument("--pair", nargs=2, action="append", default=[], metavar=("PUBLIC_TOPIC", "VERSION"))
-    for name in ("ingest", "show", "forget", "revoke", "queue"):
+    for name in ("ingest", "ingest-page", "import-log", "checkpoint", "show", "forget", "revoke", "queue"):
         p = cmds.add_parser(name)
         p.add_argument("grant_id")
         if name in ("show", "forget"):
             p.add_argument("reference")
         if name == "queue":
             p.add_argument("--knowledge-db", type=Path, required=True)
+        if name == "import-log":
+            p.add_argument("path", type=Path)
     args = parser.parse_args(argv)
     path = state_path().with_name("conversation.sqlite3")
     try:
@@ -209,11 +309,18 @@ def main(argv=None):
             if args.action == "grant":
                 result = {"grant": grant(db, args.scope, args.channel, since=args.since, until=args.until,
                                          retention=args.retention, products=args.product, pairs=args.pair, now=now)}
-            elif args.action == "ingest":
-                raw = sys.stdin.buffer.read(4097)
-                if len(raw) > 4096:
-                    raise ValueError("record exceeds 4 KiB")
-                result = {"status": ingest(db, args.grant_id, json.loads(raw), now)}
+            elif args.action in ("ingest", "ingest-page"):
+                limit = 4096 if args.action == "ingest" else (queue.BATCH_SIZE + 1) * 4096
+                raw = sys.stdin.buffer.read(limit + 1)
+                if len(raw) > limit:
+                    raise ValueError("evidence input exceeds size limit")
+                doc = json.loads(raw)
+                result = ({"status": ingest(db, args.grant_id, doc)} if args.action == "ingest"
+                          else ingest_page(db, args.grant_id, doc))
+            elif args.action == "checkpoint":
+                result = checkpoint(db, args.grant_id)
+            elif args.action == "import-log":
+                result = import_log(db, args.grant_id, args.path)
             elif args.action == "show":
                 result = show(db, args.grant_id, args.reference, now)
             elif args.action == "forget":
@@ -230,6 +337,8 @@ def main(argv=None):
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False))
     if args.action == "ingest" and result["status"] not in {"recorded", "already_recorded"}:
+        return 1
+    if args.action in ("checkpoint", "ingest-page", "import-log") and result["status"] in ("stale_cursor", "inactive"):
         return 1
     return 0
 
