@@ -32,7 +32,7 @@ def _purge(db, now):
     db.execute("DELETE FROM location_event WHERE expires<=?", (now,))
 
 
-def share(db, point, *, ttl, now):
+def share(db, point, *, ttl, now=None):
     if not isinstance(point, dict) or set(point) != {"id", "latitude", "longitude", "observed"}:
         raise ValueError("expected share ID, coordinates and observation time")
     uid = point["id"]
@@ -44,11 +44,13 @@ def share(db, point, *, ttl, now):
         raise ValueError("invalid coordinates")
     if type(ttl) is not int or not 1 <= ttl <= MAX_TTL or type(observed) is not int:
         raise ValueError("invalid retention or observation time")
-    if not now - ttl < observed <= now:
-        raise ValueError("location is expired or in the future")
     digest = hashlib.sha256(uid.encode("ascii")).hexdigest()
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if now is None:
+            now = int(time.time())
+        if not now - ttl < observed <= now:
+            raise ValueError("location is expired or in the future")
         _purge(db, now)
         if db.execute("SELECT 1 FROM location_event WHERE digest=?", (digest,)).fetchone():
             return "already_handled"
@@ -61,15 +63,22 @@ def share(db, point, *, ttl, now):
         return "shared"
 
 
-def inspect(db, now, *, clear=False):
+def inspect(db, now=None, *, clear=False, through=None):
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if now is None:
+            now = int(time.time())
         _purge(db, now)
         if clear:
-            db.execute("DELETE FROM shared_location")
+            cutoff = now if through is None else through
+            if type(cutoff) is not int or not now - MAX_TTL < cutoff <= now:
+                raise ValueError("clear request is expired or in the future")
+            db.execute("DELETE FROM shared_location WHERE observed<=?", (cutoff,))
             db.execute("""INSERT INTO location_event VALUES('clear',?,?) ON CONFLICT(digest) DO UPDATE
                 SET observed=excluded.observed, expires=excluded.expires
-                WHERE observed<excluded.observed""", (now, now + MAX_TTL))
+                WHERE observed<excluded.observed""", (cutoff, cutoff + MAX_TTL))
+            if db.execute("SELECT 1 FROM shared_location").fetchone():
+                return {"status": "newer_share_kept"}
             return {"status": "cleared"}
         row = db.execute("SELECT latitude,longitude,observed,expires FROM shared_location WHERE slot=1").fetchone()
         if row is None:
@@ -85,6 +94,7 @@ def main(argv=None):
     put.add_argument("--ttl-seconds", type=int, required=True)
     cmd.add_parser("show")
     cmd.add_parser("clear")
+    cmd.add_parser("receive", help="receive a single phone operation from authenticated SSH stdin")
     args = parser.parse_args(argv)
     path = state_path().with_name("location.sqlite3")
     if args.action == "show" and not path.exists():
@@ -96,14 +106,23 @@ def main(argv=None):
             path.touch(mode=0o600, exist_ok=True)
         with closing(sqlite3.connect(path, timeout=10)) as db:
             init(db)
-            now = int(time.time())
-            if args.action == "share":
+            if args.action in ("share", "receive"):
                 data = sys.stdin.buffer.read(2049)
                 if len(data) > 2048:
                     raise ValueError("share too large")
-                result = {"status": share(db, json.loads(data), ttl=args.ttl_seconds, now=now)}
+                request = json.loads(data)
+                if args.action == "share":
+                    result = {"status": share(db, request, ttl=args.ttl_seconds)}
+                elif not isinstance(request, dict):
+                    raise ValueError("expected a phone request")
+                elif set(request) == {"clear_through"}:
+                    if type(request["clear_through"]) is not int:
+                        raise ValueError("expected a clear timestamp")
+                    result = inspect(db, clear=True, through=request["clear_through"])
+                else:
+                    result = {"status": share(db, request, ttl=600)}
             else:
-                result = inspect(db, now, clear=args.action == "clear")
+                result = inspect(db, clear=args.action == "clear")
     except (ValueError, OSError, sqlite3.Error):
         parser.exit(2, "location operation failed\n")
     print(json.dumps(result))

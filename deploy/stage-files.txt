@@ -13,6 +13,7 @@ assistant_cli/knowledge_replay.py
 assistant_cli/knowledge_review.py
 assistant_cli/knowledge_terms.py
 assistant_cli/location_share.py
+assistant_cli/phone_location.py
 assistant_cli/profile.py
 assistant_cli/public_brief.py
 assistant_cli/public_highlight.py
@@ -40,6 +41,8 @@ deploy/terms_oneshot.py
 deploy/recovery_fixture.py
 deploy/stage-files.txt
 deploy/stage_release.py
+deploy/phone_location_oneshot.py
+deploy/termux-url-opener
 deploy/task_intake_oneshot.py
 deploy/systemd/pa-public-brief.service
 deploy/systemd/pa-knowledge-review.service

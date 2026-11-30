@@ -130,3 +130,5 @@ Codex 入口只从公开索引提取 Tibo 的 X 原帖链接。它可能漏掉�
 `python3 -m assistant_cli.location_share share --ttl-seconds 600` 从标准输入读取一条 JSON，包含规范 UUID 格式的 `id`、数值 `latitude`、`longitude` 和观察时间 `observed`（Unix 秒）。该本地所有者入口没有设备定位权限。建议用虚构坐标在临时状态目录复跑。
 
 `show` 只在有效期内展示最后一次分享的约略位置和观察时间。`clear` 立即移除坐标并拦截撤销前的迟到输入。时间从观察时起算，最多 24 小时；过期坐标在下次访问时清理。本地防重记录只含 ID 摘要和时间，保留至最长重放期限。独立位置库未接模型、QQ 或备份流程。
+
+Android 分享面板可经 Termux 打开地图标记。手机先显示保留两位小数的坐标，手动确认后才提交给个人 VPS，有效期十分钟。VPS 接收命令和手机端撤销方法见[手机位置分享](docs/phone-location.md)。
