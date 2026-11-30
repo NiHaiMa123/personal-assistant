@@ -95,6 +95,8 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 
 条款依据见 [GitHub Copilot 套餐](https://docs.github.com/en/copilot/get-started/plans)、[Gemini API 定价](https://aistudio.google.com/docs/pricing)、[Gemini API 可用地区](https://aistudio.google.com/docs/available-regions)、[Google 开发者权益说明](https://developers.google.com/profile/help/benefits?hl=en)和 [JetBrains 学生权益](https://www.jetbrains.com/academy/student-pack/)。
 
+JetBrains 学生包的三个核对点分别见[许可范围](https://sales.jetbrains.com/hc/en-gb/articles/207241195)、[学生资格](https://sales.jetbrains.com/hc/en-gb/articles/11557849416594)和[年度续期](https://sales.jetbrains.com/hc/en-gb/articles/11564534574994)。
+
 `python3 -m assistant_cli.reset_replay --db "$scratch/reset.sqlite" --registry registry.json --posts posts.json` 回放经标注的公开帖子，输出变更预览及上下文缺口数。来源表按产品列出小写账号与角色，例如 `{"codex":{"fixtureofficial":"publisher","fixturereporter":"reporter"}}`。帖子列表包含 `url`、`parent`（根帖填 null）、`product`、`cycle`、`statement`、`summary`、`observed` 和 `expires`。可选 event_type 使用 global_reset 或 banked_credit，同一批次下分别判断。旧输入保留未分类状态。时间为 Unix 秒。产品支持 codex、gemini、antigravity。人工标注的语义支持 context、indirect、announcement、correction、withdrawal。可信采集端负责核对原帖作者、正文和回复链接。回放按产品和批次保留短摘要，补到父帖后再判断回复；发布者确认只表明公开声明。
 
 日报结果核对可单独运行 `python3 -m deploy.digest_reconcile --db 测试库 YYYY-MM-DD status`。查证提供方结果后，用 `record 原始attempted值 accepted或not_delivered --reference 证据编号` 记录到准确的当次预约。迟到回执和手工结果矛盾时保留双方依据，重启后仍报告冲突。此入口只操作明确指定的数据库。
