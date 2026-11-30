@@ -90,21 +90,61 @@ def _ancestors(post, index):
     return seen
 
 
-def replay(db, posts, registry, now=None, *, check_original=None, clock=time.time):
+def _lookup_thread(thread, roots):
+    """Resolve the handle of a parent only from its independently checked post."""
+    by_id = {url.rsplit("/", 1)[1]: url for url in thread}
+    missing = set()
+    resolved = {}
+    for url, (post, role) in thread.items():
+        if post["parent"]:
+            parent_id = post["parent"].rsplit("/", 1)[1]
+            parent = by_id.get(parent_id)
+            if parent:
+                if roots[parent] != roots[url]:
+                    raise ValueError("linked originals disagree on the conversation root")
+                post = post | {"parent": parent}
+            else:
+                missing.add(parent_id)
+        resolved[url] = (post, role)
+    return resolved, missing
+
+
+def _load_thread(db, product, cycle, registry, strict):
+    rows = db.execute("SELECT metadata FROM reset_post WHERE product=? AND cycle=?", (product, cycle))
+    thread = _index((json.loads(row[0]) for row in rows), registry)
+    if strict:
+        roots = dict(db.execute("""SELECT x.url,x.root_id FROM reset_x_thread x
+            JOIN reset_post p ON p.url=x.url WHERE p.product=? AND p.cycle=?""", (product, cycle)))
+        return _lookup_thread(thread, roots)
+    return thread, set()
+
+
+def replay(db, posts, registry, now=None, *, check_original=None, lookup=None, clock=time.time):
     """Append reviewed observations and re-evaluate the affected conversations."""
     if not isinstance(registry, dict) or not isinstance(posts, list) or len(posts) > 256:
         raise ValueError("invalid public replay input")
     index = _index(posts, registry)
-    if check_original is not None:
+    if lookup is not None and check_original is not None:
+        raise ValueError("choose one source verification mode")
+    roots = {}
+    inspect = lookup.inspect if lookup is not None else check_original
+    if inspect is not None:
         for url, (post, role) in index.items():
             if role not in ("publisher", "reporter", "context"):
                 continue
             digest = post.get("original_sha256")
             if not digest:
                 raise ValueError("verified intake requires a reviewed original digest")
-            original = check_original(url)
+            original = inspect(url)
             if digest != original["original_sha256"] or post["observed"] != original["published"]:
                 raise ValueError("original text or publication time changed; review the annotation")
+            if lookup is not None:
+                parent = post["parent"]
+                match = reset_sources.X_POST.fullmatch(parent) if parent is not None else None
+                if ((parent is not None and match is None)
+                        or (match[2] if match else None) != original["parent_id"]):
+                    raise ValueError("annotation does not identify the direct reply parent")
+                roots[url] = original["conversation_id"]
     db.executescript("""
         CREATE TABLE IF NOT EXISTS reset_intake_mode (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), mode TEXT NOT NULL);
@@ -117,11 +157,12 @@ def replay(db, posts, registry, now=None, *, check_original=None, clock=time.tim
     """)
     changes = []
     gaps = 0
+    missing_parents = set()
     db.execute("BEGIN IMMEDIATE")
     with db:
         if now is None:
             now = int(clock())
-        mode = "offline" if check_original is None else "verified"
+        mode = "x_lookup" if lookup is not None else ("offline" if check_original is None else "verified")
         prior_mode = db.execute("SELECT mode FROM reset_intake_mode WHERE singleton=1").fetchone()
         if prior_mode is None:
             # Existing ledgers predate verification of original documents.
@@ -129,6 +170,9 @@ def replay(db, posts, registry, now=None, *, check_original=None, clock=time.tim
             db.execute("INSERT INTO reset_intake_mode VALUES(1,?)", prior_mode)
         if prior_mode[0] != mode:
             raise ValueError("use separate ledgers for offline and source-verified intake")
+        if lookup is not None:
+            db.execute("""CREATE TABLE IF NOT EXISTS reset_x_thread(
+                post_id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, root_id TEXT NOT NULL)""")
         affected = set()
         for url, (post, role) in index.items():
             if role not in ("publisher", "reporter", "context"):
@@ -141,21 +185,31 @@ def replay(db, posts, registry, now=None, *, check_original=None, clock=time.tim
             old = db.execute("SELECT metadata FROM reset_post WHERE url=?", (url,)).fetchone()
             if old and old[0] != encoded:
                 raise ValueError("post reference reused with different metadata")
+            if lookup is not None:
+                post_id = url.rsplit("/", 1)[1]
+                previous = db.execute("SELECT url,root_id FROM reset_x_thread WHERE post_id=?", (post_id,)).fetchone()
+                if previous and tuple(previous) != (url, roots[url]):
+                    raise ValueError("post ID has conflicting author or thread metadata")
+                db.execute("INSERT OR IGNORE INTO reset_x_thread VALUES(?,?,?)", (post_id, url, roots[url]))
             db.execute("INSERT OR IGNORE INTO reset_post VALUES(?,?,?,?)", (url, *pair, encoded))
             affected.add(pair)
         for product, cycle in sorted(affected):
-            rows = db.execute("SELECT metadata FROM reset_post WHERE product=? AND cycle=?", (product, cycle))
-            thread = _index((json.loads(row[0]) for row in rows), registry)
-            change, missing = _resolve(db, product, cycle, thread, now)
-            gaps += missing
-            if change is not None:
+            thread, missing = _load_thread(db, product, cycle, registry, lookup is not None)
+            missing_parents.update(missing)
+            change, count = _current(product, thread, now, strict=lookup is not None)
+            gaps += count
+            if change and _record_change(db, product, cycle, change, thread):
                 changes.append(change)
-    return {"changes": changes, "context_gaps": gaps}
+    result = {"changes": changes, "context_gaps": gaps}
+    if lookup is not None:
+        result["missing_parent_ids"] = sorted(missing_parents)
+    return result
 
 
-def _resolve(db, product, cycle, index, now):
+def _current(product, index, now, *, strict):
     records = []
     gaps = 0
+    unresolved_corrections = []
     for post, role in index.values():
         if role not in ("publisher", "reporter") or post["observed"] > now or post["statement"] == "context":
             continue
@@ -164,6 +218,8 @@ def _resolve(db, product, cycle, index, now):
         if ancestors is None or (statement in ("correction", "withdrawal") and not any(
                 index[url][0]["statement"] != "context" for url in ancestors - {post["url"]})):
             gaps += 1
+            if strict and role == "publisher" and statement in ("correction", "withdrawal"):
+                unresolved_corrections.append(post["observed"])
             continue
         phase = "hint" if role == "reporter" or statement == "indirect" else {
             "announcement": "confirmed", "withdrawal": "withdrawn", "correction": "corrected"
@@ -172,6 +228,8 @@ def _resolve(db, product, cycle, index, now):
     if not records:
         return None, gaps
     rank = max((phase != "hint", p["observed"]) for phase, p, _ in records)
+    if unresolved_corrections and (not rank[0] or max(unresolved_corrections) >= rank[1]):
+        return None, gaps
     latest = [(phase, p, ancestors) for phase, p, ancestors in records
               if (phase != "hint", p["observed"]) == rank]
     superseded = set().union(*(ancestors - {p["url"]} for _, p, ancestors in latest))
@@ -182,27 +240,69 @@ def _resolve(db, product, cycle, index, now):
     summary = post["summary"]
     if len({(kind, p["summary"]) for _, kind, p in tips}) > 1:
         phase, summary = "conflict", None
+    result = {"product": product, "cycle": post["cycle"], "event_type": post.get("event_type", "unspecified"),
+              "phase": phase, "summary": summary, "sources": [link for link, _, _ in tips]}
+    if strict:
+        chains = []
+        for source in result["sources"]:
+            chain = [source]
+            while index[chain[-1]][0]["parent"]:
+                chain.append(index[chain[-1]][0]["parent"])
+            chains.append(chain)
+        result["threads"] = chains
+    return result, gaps
+
+
+def _record_change(db, product, cycle, result, index):
+    phase, summary = result["phase"], result["summary"]
+    url = result["sources"][0]
     prior = db.execute("SELECT phase, summary FROM reset_preview WHERE product=? AND cycle=?",
                        (product, cycle)).fetchone()
     db.execute("INSERT OR REPLACE INTO reset_preview VALUES (?,?,?,?,?,?)",
-               (product, cycle, post["observed"], phase, summary, url))
-    if prior and tuple(prior) == (phase, summary):
-        return None, gaps
-    return {"product": product, "cycle": post["cycle"], "event_type": post.get("event_type", "unspecified"),
-            "phase": phase, "summary": summary,
-            "sources": [link for link, _, _ in tips]}, gaps
+               (product, cycle, index[url][0]["observed"], phase, summary, url))
+    return not prior or tuple(prior) != (phase, summary)
+
+
+def show(db, product, cycle, event_type, registry, *, clock=time.time):
+    if product not in PRODUCTS or not valid_label(cycle) or not isinstance(registry, dict):
+        raise ValueError("invalid product, cycle or registry")
+    key = cycle if event_type == "unspecified" else event_type + "\0" + cycle
+    db.execute("BEGIN")
+    with db:
+        row = db.execute("SELECT mode FROM reset_intake_mode WHERE singleton=1").fetchone()
+        if not row:
+            raise ValueError("ledger has no completed intake")
+        mode = row[0]
+        thread, missing = _load_thread(db, product, key, registry, mode == "x_lookup")
+        current, gaps = _current(product, thread, int(clock()), strict=mode == "x_lookup")
+        return {"mode": mode, "current": current, "context_gaps": gaps, "missing_parent_ids": sorted(missing)}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-originals", action="store_true", help="recheck the reviewed text and publication time")
-    for name in ("db", "posts", "registry"):
+    verification = parser.add_mutually_exclusive_group()
+    verification.add_argument("--verify-originals", action="store_true", help="recheck the reviewed text and publication time")
+    verification.add_argument("--x-lookup", type=Path, help="check originals and direct reply IDs against a local X v2 lookup export")
+    for name in ("db", "registry"):
         parser.add_argument("--" + name, required=True, type=Path)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--posts", type=Path)
+    action.add_argument("--show", nargs=2, metavar=("PRODUCT", "CYCLE"), help="read the currently valid conclusion")
+    parser.add_argument("--event-type", choices=EVENT_TYPES, help="event subtype for --show")
     args = parser.parse_args(argv)
     try:
-        with closing(sqlite3.connect(args.db)) as db:
-            result = replay(db, _load(args.posts), _load(args.registry),
-                            check_original=reset_sources.inspect if args.verify_originals else None)
+        if args.show:
+            if args.verify_originals or args.x_lookup:
+                parser.error("--show reads the local ledger")
+            with closing(sqlite3.connect(args.db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                result = show(db, *args.show, args.event_type or "unspecified", _load(args.registry))
+        else:
+            if args.event_type:
+                parser.error("--event-type applies to --show")
+            with closing(sqlite3.connect(args.db)) as db:
+                result = replay(db, _load(args.posts), _load(args.registry),
+                                check_original=reset_sources.inspect if args.verify_originals else None,
+                                lookup=reset_sources.LookupExport(args.x_lookup) if args.x_lookup else None)
     except (OSError, ValueError, sqlite3.Error, HTTPException) as exc:
         parser.exit(2, f"public reset replay failed: {exc}\n")
     print(json.dumps(result, ensure_ascii=False))

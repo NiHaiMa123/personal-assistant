@@ -44,6 +44,7 @@ deploy/offhost_restore.py
 deploy/qq_digest.py
 deploy/qq_dialogue_oneshot.py
 deploy/profile_dialogue_oneshot.py
+deploy/reset_thread_oneshot.py
 deploy/terms_oneshot.py
 deploy/recovery_fixture.py
 deploy/stage-files.txt

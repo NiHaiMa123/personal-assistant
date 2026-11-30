@@ -123,6 +123,14 @@ Codex 入口只从公开索引提取 Tibo 的 X 原帖链接。它可能漏掉�
 
 将 `inspect` 输出的 `original_sha256` 和 `published` 分别填入已审阅条目的 `original_sha256` 和 `observed`。核对父帖后填写 `parent`，给预览设置有效期。把 `--verify-originals` 加到上述回放命令，使用单独的 SQLite 库；Gemini 发行说明的发布者键是 `github:google-gemini/gemini-cli`。入库前会再次读取原文，文字或发布时间变动时本批不写入。入库后只留短摘要、指纹及来源元数据。历史公告到期后仍可核对，公开预览不会据此报告个人到账。
 
+有可信采集端保存的 X Post Lookup v2 JSON 时，可离线核对直接回复关系。导出需包含帖子 ID、正文、`created_at`、`author_id`、`conversation_id`、`referenced_tweets`，并展开作者的 `username` 与 `protected`。长帖应包含 `note_tweet`。工具会检查作者公开可见、直接父帖 ID、正文指纹和发布时间。导出的真实性依赖采集端；事件含义仍由原文审核者标注。[X Post Lookup](https://docs.x.com/x-api/posts/get-post-by-id) · [讨论根帖与回复](https://docs.x.com/x-api/fundamentals/conversation-id)
+
+    python3 -m assistant_cli.reset_sources inspect-lookup lookup.json 原帖链接
+    python3 -m assistant_cli.reset_replay --db thread.sqlite --registry registry.json --posts posts.json --x-lookup lookup.json
+    python3 -m assistant_cli.reset_replay --db thread.sqlite --registry registry.json --show codex 批次 --event-type banked_credit
+
+使用独立的 `thread.sqlite`。查看单帖时可取得 `parent_id` 和 `conversation_id`；入库只把 `replied_to` 用作直接父帖。结果的 `missing_parent_ids` 列出该批次缺少的帖子，补齐后会重新计算。只读查询 `--show` 会按当前时间和来源名单重算结论，并从每条有效结论列出直至根帖的来源链。遇到发布者更新但尚缺上下文的更正或撤回，会暂缓展示旧结论。原始导出留在本地，不随 Git 交付。
+
 日报结果核对可单独运行 `python3 -m deploy.digest_reconcile --db 测试库 YYYY-MM-DD status`。查证提供方结果后，用 `record 原始attempted值 accepted或not_delivered --reference 证据编号` 记录到准确的当次预约。迟到回执和手工结果矛盾时保留双方依据，重启后仍报告冲突。此入口只操作明确指定的数据库。
 
 ### 本人主动分享一次位置
