@@ -116,6 +116,10 @@ python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" claim
 
 Linux 可另行运行 `sh deploy/check-media-quota.sh`。它需要可启动一次性系统单元的权限，使用私有网络、只读根目录和整个作业共享的 8 MiB tmpfs。父进程和子进程都必须实际收到 ENOSPC，随后清理作业目录。这里验证的是同时占用的临时空间上限，未测试原 Windows 桥，也没有调用下载、OCR 或 ASR 工具。
 
+已有本地媒体、平台字幕缺失时，在支持 systemd 的 Linux 上可运行 `python3 -m assistant_cli.media_captions FILE BV0000000000 1 关键词`。操作者提供一个分 P 对应的 MP4 或 Matroska 文件并指定 BV 与分 P；入口不解析网址。需要本地 FFmpeg 与启动一次性系统服务的权限。超过 6 MiB 或非普通文件直接跳过。每次仅处理一项，媒体副本、提取字幕、解码器临时文件共享同一个 8 MiB 临时盘，退出或超时会卸载。第一条字幕轨可转为文本时，返回最多八个命中时间戳和短片段，识别到“这里”“向左移”等提示时标记需看画面。无可读文本轨或未命中分别返回原因，知识队列保持原状。操作者复核后才可把摘要交给上面的 `caption_review`。
+
+隔离复跑使用 `deploy/stage_release.py SSH_ALIAS --oneshot media-captions`。VPS 缺少 FFmpeg 时，仅为这次验收从 PyPI 取得固定版本的 Linux 工具并核验 SHA-256，完成后清理。合成视频在无网络的服务内生成。[工具发行文件及校验和](https://pypi.org/project/imageio-ffmpeg/0.6.0/#files)
+
 ## 开发顺序和验收
 
 1. 搜索决策和最小记忆包，同一套测试证明短答不滥搜、实际事实会搜、用户明确不搜时不调用。

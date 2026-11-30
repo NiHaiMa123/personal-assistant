@@ -13,6 +13,7 @@ assistant_cli/knowledge_replay.py
 assistant_cli/knowledge_review.py
 assistant_cli/knowledge_terms.py
 assistant_cli/location_share.py
+assistant_cli/media_captions.py
 assistant_cli/phone_location.py
 assistant_cli/profile.py
 assistant_cli/public_brief.py
@@ -29,6 +30,10 @@ assistant_cli/tasks.py
 assistant_cli/turn_preview.py
 deploy/check-encrypted-restore.sh
 deploy/check-media-quota.sh
+deploy/fixture_ffmpeg.py
+deploy/media_captions_oneshot.py
+deploy/media_quota_probe.py
+deploy/run-media-sandbox.sh
 deploy/check-public-knowledge.sh
 deploy/check-public-resets.sh
 deploy/check-stage.sh
