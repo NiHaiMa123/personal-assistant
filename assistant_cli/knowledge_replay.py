@@ -31,6 +31,10 @@ def init(db):
             job_id INTEGER PRIMARY KEY REFERENCES knowledge_job(id),
             tag TEXT NOT NULL, url TEXT NOT NULL, published INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS public_plan_check (
+            product TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, status TEXT NOT NULL,
+            finding TEXT, source TEXT NOT NULL, terms_digest TEXT
+        );
     """)
 
 

@@ -53,6 +53,10 @@
 
 在仓库根目录运行以下命令，`--db` 指向测试目录下的 SQLite 文件。每次导入提供稳定、全库唯一的证据 ID。同一 ID 和相同元数据可以重放，更正使用新 ID。
 
+Copilot Free 的代码补全额度也可走补查队列。在 `turn_preview` 的通用额度问题后加 `--public --knowledge-db PATH --review-id ID --observed EPOCH`。读不到文档或文档指纹变化时，问题会留下待复查证据。工作进程用 `python3 -m assistant_cli.knowledge_public --db PATH --product copilot-free review` 复查固定的 GitHub 套餐文档，`review-all` 也会处理此来源。文档不可用时保留这批证据，租约到期后重试。指纹变化时记录“条款有变”并撤下旧额度，新的额度和限定条件须重新核对。加 `--max-age-seconds` 可复查已登记且到期的文档。
+
+在新的对话中用 `只看本地记录，Copilot Free 每月有多少次代码补全？` 和同一个 `--knowledge-db PATH` 可回看上次核验时间与出处；也可从指定知识库的本人单聊预览入口读取。读取本地记录不会创建补查作业。额度仅描述公开套餐。
+
 ```sh
 fixture=$(mktemp -d)
 python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" enqueue e1 fixture-game v1 missing_source 100

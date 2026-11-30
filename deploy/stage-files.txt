@@ -11,6 +11,7 @@ assistant_cli/knowledge_queue.py
 assistant_cli/knowledge_public.py
 assistant_cli/knowledge_replay.py
 assistant_cli/knowledge_review.py
+assistant_cli/knowledge_terms.py
 assistant_cli/location_share.py
 assistant_cli/profile.py
 assistant_cli/public_brief.py
@@ -35,6 +36,7 @@ deploy/dialogue_samples.py
 deploy/offhost_restore.py
 deploy/qq_digest.py
 deploy/qq_dialogue_oneshot.py
+deploy/terms_oneshot.py
 deploy/recovery_fixture.py
 deploy/stage-files.txt
 deploy/stage_release.py

@@ -1,4 +1,4 @@
-"""Review queued release questions against fixed anonymous upstream APIs."""
+"""Review queued release and plan questions against fixed anonymous official sources."""
 
 import argparse
 from contextlib import closing
@@ -10,28 +10,32 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import knowledge_replay
+from . import knowledge_replay, knowledge_terms
 from .backup import on_recovery_hold
 from .knowledge_review import SIGNAL_PRIORITY
-from .public_brief import RELEASE_SOURCES, fetch_release, release_evidence
+from .public_brief import fetch_release, release_evidence
 
 
 RELEASE_PAIR = ("codex-stable-release", "latest")
 RELEASE_PAIRS = {"codex": RELEASE_PAIR, "gemini-cli": ("gemini-cli-stable-release", "latest")}
+PUBLIC_PAIRS = {**RELEASE_PAIRS, knowledge_terms.PRODUCT: knowledge_terms.PAIR}
 
 
 def enqueue_due(db, product, now, max_age):
     """Seed at most one age-based check, only for a previously verified upstream."""
     if type(max_age) is not int or max_age < 1:
         raise ValueError("maximum age must be a positive number of seconds")
-    pair = RELEASE_PAIRS[product]
+    pair = PUBLIC_PAIRS[product]
     db.execute("BEGIN IMMEDIATE")
     with db:
         if on_recovery_hold(db):
             return False
-        last = db.execute("""SELECT j.completed FROM knowledge_job j
-            JOIN public_release_check c ON c.job_id=j.id WHERE j.topic=? AND j.version=?
-            ORDER BY j.id DESC LIMIT 1""", pair).fetchone()
+        if product == knowledge_terms.PRODUCT:
+            last = db.execute("SELECT checked_at FROM public_plan_check WHERE product=?", (product,)).fetchone()
+        else:
+            last = db.execute("""SELECT j.completed FROM knowledge_job j
+                JOIN public_release_check c ON c.job_id=j.id WHERE j.topic=? AND j.version=?
+                ORDER BY j.id DESC LIMIT 1""", pair).fetchone()
         if not last or now - last[0] < max_age:
             return False
         # A running lookup, a retryable lease or an eligible normal question
@@ -65,6 +69,8 @@ def run_one(db, *, fetch=None, clock=time.time, product="codex", max_age=None):
                    (job_id, row["finding"], row["url"], row["published"]))
         return "confirmed", row["finding"], [{k: row[k] for k in ("url", "kind", "published")}]
     try:
+        if product == knowledge_terms.PRODUCT:
+            return knowledge_terms.review(db, clock=clock, fetch=fetch)
         return knowledge_replay.review_once(db, lookup, clock=clock, pair=RELEASE_PAIRS[product],
                                             resolve_checked=record_check)
     except (ValueError, OSError, HTTPException):
@@ -88,8 +94,8 @@ def latest(db, product="codex"):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
-    parser.add_argument("--product", choices=RELEASE_SOURCES, default="codex")
-    parser.add_argument("--max-age-seconds", type=int, help="also recheck previously verified releases of this age")
+    parser.add_argument("--product", choices=PUBLIC_PAIRS, default="codex")
+    parser.add_argument("--max-age-seconds", type=int, help="also recheck previously observed sources of this age")
     parser.add_argument("command", choices=("review", "review-all", "show"))
     args = parser.parse_args(argv)
     if args.max_age_seconds is not None and (args.max_age_seconds < 1 or args.command == "show"):
@@ -97,9 +103,10 @@ def main(argv=None):
     with closing(sqlite3.connect(args.db, timeout=10)) as db:
         knowledge_replay.init(db)
         if args.command == "show":
-            print(json.dumps(latest(db, args.product), ensure_ascii=False))
+            record = knowledge_terms.latest(db) if args.product == knowledge_terms.PRODUCT else latest(db, args.product)
+            print(json.dumps(record, ensure_ascii=False))
             return 0
-        products = RELEASE_SOURCES if args.command == "review-all" else (args.product,)
+        products = PUBLIC_PAIRS if args.command == "review-all" else (args.product,)
         failed = False
         for product in products:
             result = run_one(db, product=product, max_age=args.max_age_seconds)

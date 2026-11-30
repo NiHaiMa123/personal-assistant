@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from .context import build_context
 from .backup import on_recovery_hold
 from .dialogue_policy import read_question
+from . import knowledge_terms
 from .turn_preview import answer_text, prepare, previous_release_answer
 
 _UNAVAILABLE = "记忆暂时不可用，请稍后再试。"
@@ -60,6 +61,8 @@ class MemoryReplies:
                 return None
             if 0 < len(text) <= 1000:
                 intent, product, _ = read_question(text)
+                if intent == "plan_allowance":
+                    product = knowledge_terms.PRODUCT
                 if self.knowledge_path is None:
                     product = None
                 follow = bool(_FOLLOW.fullmatch(text))
@@ -157,8 +160,14 @@ class MemoryReplies:
         try:
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as knowledge:
                 knowledge.execute("BEGIN")
+                if product == knowledge_terms.PRODUCT:
+                    previous = knowledge_terms.previous_answer(knowledge, now)
+                    return (answer_text({"previous_public_check": previous}) if previous
+                            else "本地还没有可引用的 GitHub 套餐核验记录。")
                 previous = previous_release_answer(knowledge, product, now)
         except sqlite3.Error:
+            if product == knowledge_terms.PRODUCT:
+                return "这次未能读取本地套餐核验记录。"
             return "这次未能读取本地版本核验记录。"
         return (answer_text({"previous_public_check": previous}) if previous
                 else "本轮没有可引用的本地版本核验记录。")

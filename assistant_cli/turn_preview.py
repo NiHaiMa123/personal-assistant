@@ -16,7 +16,7 @@ from .backup import on_recovery_hold
 from .dialogue_policy import historical_time, plan_turn, read_question
 from .profile import packet
 from .public_brief import BEIJING, RELEASE_SOURCES, copilot_terms, fetch_release, release_evidence
-from . import knowledge_queue, knowledge_replay
+from . import knowledge_queue, knowledge_replay, knowledge_terms
 from .knowledge_public import RELEASE_PAIRS, latest
 from .release_followup import pending, supersede
 
@@ -82,6 +82,14 @@ def previous_release_answer(db, product, now):
             **previous}
 
 
+def queue_missing(db, pair, evidence_id, observed):
+    if on_recovery_hold(db):
+        return "recovery_hold"
+    inserted = knowledge_queue.enqueue(db, evidence_id=evidence_id, topic=pair[0], version=pair[1],
+                                       signal="missing_source", observed=observed)
+    return "queued" if inserted else "already_recorded"
+
+
 def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
             review_db=None, review_id=None, observed=None, release_product=None, focus=None, allow_public=False, **signals):
     if on_recovery_hold(db):
@@ -126,6 +134,8 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
         result["profile"] = packet(profile_db, scope=scope, topic=topic, now=now,
                                    max_bytes=plan["memory_budget_bytes"])
     intent = signals["intent"]
+    if review_db is not None:
+        knowledge_replay.init(review_db)
     exact_key = automatic and intent == "unknown" and any(
         norm(r["key"]) == norm(query).strip(" ?？") for r in result["memory"]["evidence"])
     if intent in ("recall", "recall_change", "recall_previous") or exact_key:
@@ -142,18 +152,26 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
     elif inferred == intent == "plan_allowance":
         if allow_public and plan["search"]:
             offer = copilot_terms(datetime.fromtimestamp(now, BEIJING).date())
+            if review_db is not None and offer.source_status in ("changed", "matched"):
+                review_db.execute("BEGIN IMMEDIATE")
+                with review_db:
+                    knowledge_terms.record(review_db, offer, now)
             if offer.source_status == "matched":
-                text = f"{offer.plan} {offer.benefit}，{offer.conditions}。"
+                text = knowledge_terms.finding(offer)
             elif offer.source_status == "changed":
                 text = "GitHub 套餐条款有变，当前的代码补全额度还需核对。"
             else:
                 text = "这次没能读取 GitHub 套餐条款，当前的代码补全额度待核实。"
             result["public_answer"] = {"status": "confirmed" if offer.source_status == "matched" else "unverified",
                                        "text": text, "source": offer.url}
+            if review_db is not None and review_id is not None and offer.source_status != "matched":
+                result["review"] = queue_missing(review_db, knowledge_terms.PAIR, review_id, observed)
         else:
-            result["answer"] = {"text": "本轮没有联网核验 GitHub 套餐条款。", "citations": []}
-    if review_db is not None:
-        knowledge_replay.init(review_db)
+            previous = knowledge_terms.previous_answer(review_db, now) if review_db is not None else None
+            if previous:
+                result["previous_public_check"] = previous
+            else:
+                result["answer"] = {"text": "本轮没有联网核验 GitHub 套餐条款。", "citations": []}
     if plan["search"] and release_lookup is not None:
         name, _ = RELEASE_SOURCES[release_product]
         preceding = latest(review_db, release_product) if review_db is not None else None
@@ -167,14 +185,7 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
         except (OSError, ValueError, HTTPException):
             result["public_answer"] = {"status": "unverified", "text": f"这次没能核实 {name} 的最新稳定版。"}
             if review_db is not None and review_id is not None:
-                if on_recovery_hold(review_db):
-                    result["review"] = "recovery_hold"
-                else:
-                    review_topic, version = RELEASE_PAIRS[release_product]
-                    inserted = knowledge_queue.enqueue(review_db, evidence_id=review_id,
-                        topic=review_topic, version=version,
-                        signal="missing_source", observed=observed)
-                    result["review"] = "queued" if inserted else "already_recorded"
+                result["review"] = queue_missing(review_db, RELEASE_PAIRS[release_product], review_id, observed)
     if (review_db is not None and wants_release and
             (release_lookup is None or signals["asks_no_search"] or result.get("public_answer", {}).get("status") == "unverified")):
         previous = previous_release_answer(review_db, release_product, now)
@@ -182,7 +193,7 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
             result["previous_public_check"] = previous
     if review_db is not None:
         updates = pending(db, review_db, scope, topic, now)
-        if result.get("public_answer", {}).get("status") == "confirmed":
+        if wants_release and result.get("public_answer", {}).get("status") == "confirmed":
             # A direct answer takes precedence over a potentially older check.
             for item in updates:
                 if item["product"] == release_product and item["citations"][0]["url"] == result["public_answer"]["source"]:
@@ -225,11 +236,11 @@ def main(argv=None):
     parser.add_argument("--focus", help="known memory key for an explicit comparison")
     lookups = parser.add_mutually_exclusive_group()
     lookups.add_argument("--public", dest="allow_public", action="store_true",
-                         help="allow a recognized release question to select its official API")
+                         help="allow a supported public question to read its official source")
     lookups.add_argument("--lookup-codex-release", dest="release_product", action="store_const", const="codex",
                         help="allow the fixed public release lookup when the turn calls for research")
     lookups.add_argument("--lookup-release", dest="release_product", choices=RELEASE_SOURCES)
-    parser.add_argument("--knowledge-db", type=Path, help="queue an unresolved release query in this store")
+    parser.add_argument("--knowledge-db", type=Path, help="use this store for public checks and pending evidence")
     parser.add_argument("--review-id", help="stable sanitized ID of the originating evidence")
     parser.add_argument("--observed", type=int, help="original evidence timestamp")
     for name in ("explicit-search", "asks-no-search", "needs-current", "uncertain-fact", "sensitive"):
@@ -239,10 +250,11 @@ def main(argv=None):
     product = args.pop("release_product")
     lookup = partial(fetch_release, product) if product else None
     queue_path, review_id, observed = (args.pop(k) for k in ("knowledge_db", "review_id", "observed"))
-    automatic_source = args["allow_public"] and read_question(args["query"])[1] is not None
+    intent, detected, _ = read_question(args["query"])
+    automatic_source = args["allow_public"] and (detected is not None or intent == "plan_allowance")
     if (review_id is not None or observed is not None) and (
             not (lookup or automatic_source) or queue_path is None or not review_id or observed is None):
-        parser.error("enqueuing needs a release source, --knowledge-db, --review-id and --observed")
+        parser.error("enqueuing needs a supported public source, --knowledge-db, --review-id and --observed")
     path = state_path()
     with ExitStack() as stack:
         db = stack.enter_context(closing(connect(path)))

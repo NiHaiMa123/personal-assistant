@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from . import knowledge_queue as queue
 from .__main__ import state_path
-from .knowledge_public import RELEASE_PAIRS
+from .knowledge_public import PUBLIC_PAIRS
 from .knowledge_review import SIGNAL_PRIORITY, valid_label
 
 
@@ -49,7 +49,7 @@ def grant(db, scope, channel, *, since, until, retention, products, now):
         raise ValueError("expected a project and a channel")
     if not (0 <= since <= now < until < 2**63 and 0 < retention < 2**63):
         raise ValueError("invalid authorization window or retention")
-    if not set(products) <= RELEASE_PAIRS.keys():
+    if not set(products) <= PUBLIC_PAIRS.keys():
         raise ValueError("unsupported public product")
     settings = (since, until, retention, json.dumps(sorted(set(products))))
     with _transaction(db, now):
@@ -79,7 +79,7 @@ def ingest(db, grant_id, record, now):
     if not valid_label(summary) or type(observed) is not int:
         raise ValueError("expected a short summary and observation time")
     product, signal = record.get("product"), record.get("signal")
-    if "product" in record and (not isinstance(product, str) or product not in RELEASE_PAIRS
+    if "product" in record and (not isinstance(product, str) or product not in PUBLIC_PAIRS
                                 or not isinstance(signal, str) or signal not in SIGNAL_PRIORITY):
         raise ValueError("unsupported public review request")
     with _transaction(db, now):
@@ -137,7 +137,7 @@ def enqueue_pending(db, public_db, grant_id, clock=time.time):
                 (grant_id,)).fetchone()
             if not item:
                 break
-            topic, version = RELEASE_PAIRS[item["product"]]
+            topic, version = PUBLIC_PAIRS[item["product"]]
             try:
                 queue.enqueue(public_db, evidence_id=item["public_id"], topic=topic, version=version,
                               signal=item["signal"], observed=item["observed"] // 86400 * 86400,
@@ -157,7 +157,7 @@ def main(argv=None):
     permit.add_argument("channel")
     for field in ("since", "until", "retention"):
         permit.add_argument("--"+field, required=True, type=int)
-    permit.add_argument("--product", choices=RELEASE_PAIRS, action="append", default=[])
+    permit.add_argument("--product", choices=PUBLIC_PAIRS, action="append", default=[])
     for name in ("ingest", "show", "forget", "revoke", "queue"):
         p = cmds.add_parser(name)
         p.add_argument("grant_id")
