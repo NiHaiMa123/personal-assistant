@@ -34,6 +34,20 @@ own; stop writers when a single cross-store cut is required. Restored profiles
 are withheld from dialogue. Restored queues refuse imports, claims and old
 worker acknowledgements.
 
+When a more recent copy of the same knowledge queue survives, compare it
+with the quarantined snapshot before deciding what needs reconciliation:
+
+    python -m assistant_cli.queue_recovery --recovered QUARANTINE/knowledge.sqlite3 --current CURRENT/knowledge.sqlite3
+
+The report counts each evidence ID once. It compares topic, version, signal,
+observation time and whether the ID is pending, claimed or completed in each
+ledger. Add `--details` locally to list the differing IDs. A correction can
+have an observation time earlier than the snapshot and still be new to that
+snapshot. A missing ID gives no proof of completion or authorization to
+requeue it. Use a current ledger independently identified as belonging to the
+same queue. The command opens both files read-only and leaves the recovery
+hold in place. Equal evidence states alone do not verify the source findings.
+
 `sh deploy/check-encrypted-restore.sh` rehearses five synthetic WAL stores.
 It uses disposable GnuPG keyrings, encrypts for the test recipient, checks the
 sender cannot decrypt, decrypts as the recipient, restores into new directories

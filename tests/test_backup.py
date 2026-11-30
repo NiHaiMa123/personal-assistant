@@ -1,6 +1,7 @@
 from contextlib import closing
 import io
 from pathlib import Path
+import sqlite3
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,6 +12,8 @@ from assistant_cli.tasks import init, set_task, sweep, claim, accepted, close_ta
 from assistant_cli.profile import packet
 from assistant_cli.turn_preview import prepare
 from deploy.offhost_restore import unpack
+from assistant_cli import knowledge_queue as queue
+from assistant_cli.queue_recovery import audit
 
 
 class RecoveryDrillTests(unittest.TestCase):
@@ -99,6 +102,35 @@ class RecoveryDrillTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "schema"):
             snapshot(self.path, self.root / "wrong", store="knowledge", revision="a" * 40)
         self.assertFalse((self.root / "wrong").exists())
+
+    def test_queue_audit_distinguishes_missing_evidence_from_conflicting_metadata(self):
+        source, survivor = self.root / "before.sqlite", self.root / "current.sqlite"
+        for path, rows in ((source, [("same", 0), ("diverged", 1), ("old-only", 1)]),
+                           (survivor, [("same", 0), ("diverged", 2), ("late", 0)])):
+            with closing(sqlite3.connect(path)) as db:
+                queue.init(db)
+                for key, observed in rows:
+                    queue.enqueue(db, evidence_id=key, topic="fixture", version="1",
+                                  observed=observed, signal="correction")
+        bundle, quarantine = self.root / "bundle", self.root / "quarantine"
+        snapshot(source, bundle, store="knowledge", revision="a"*40)
+        restore(bundle, quarantine)
+        held = quarantine / "knowledge.sqlite3"
+        with self.assertRaises(ValueError):
+            audit(source, survivor)
+        with self.assertRaises(ValueError):
+            audit(held, held)
+        missing = self.root / "missing.sqlite"
+        with self.assertRaises(sqlite3.Error):
+            audit(held, missing)
+        self.assertFalse(missing.exists())
+        before = [p.read_bytes() for p in (held, survivor)]
+        diffs = []
+        summary = audit(held, survivor, report=diffs.append)
+        self.assertEqual(summary["total_ids"], 4)
+        self.assertEqual({row["evidence_id"]: row["difference"] for row in diffs},
+                         {"diverged": "metadata_conflict", "late": "current_only", "old-only": "recovered_only"})
+        self.assertEqual([p.read_bytes() for p in (held, survivor)], before)
 
     def test_receiver_rejects_partial_duplicate_link_and_unexpected_members(self):
         expected = "assistant/manifest.json"

@@ -85,10 +85,12 @@ def _members(db, job_id):
     """, (job_id,))]
 
 
-def claim(db, *, now, pair=None):
+def claim(db, *, now=None, pair=None, clock=time.time):
     """Retry an expired batch first, or freeze up to BATCH_SIZE pending IDs."""
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if now is None:
+            now = int(clock())
         if db.execute("SELECT 1 FROM recovery_guard").fetchone():
             return None
         pair_filter = "" if pair is None else " AND topic=? AND version=?"
@@ -129,10 +131,12 @@ def claim(db, *, now, pair=None):
                 "evidence_ids": _members(db, job_id)}
 
 
-def complete(db, *, token, evidence_ids, now):
+def complete(db, *, token, evidence_ids, now=None, clock=time.time):
     """Acknowledge only the exact batch held by the current, unexpired worker."""
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if now is None:
+            now = int(clock())
         return _finish_job(db, token, evidence_ids, now) is not None
 
 
@@ -175,9 +179,9 @@ def main(argv=None):
             except ValueError as exc:
                 parser.error(str(exc))
         elif command == "claim":
-            result = claim(db, now=int(time.time()))
+            result = claim(db)
         else:
-            result = {"completed": complete(db, now=int(time.time()), **args)}
+            result = {"completed": complete(db, **args)}
     print(json.dumps(result, ensure_ascii=False))
     if command == "complete" and not result["completed"]:
         return 1

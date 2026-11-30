@@ -15,6 +15,7 @@ assistant_cli/location_share.py
 assistant_cli/profile.py
 assistant_cli/public_brief.py
 assistant_cli/public_highlight.py
+assistant_cli/queue_recovery.py
 assistant_cli/qq_memory.py
 assistant_cli/release_followup.py
 assistant_cli/reset_replay.py

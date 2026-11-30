@@ -89,7 +89,7 @@ def _resolve(db, topic, version, now):
 
 def review_once(db, lookup, *, clock=time.time, pair=None, resolve_checked=None):
     """Look up sources outside the lock; persist the result and finish together."""
-    ticket = queue.claim(db, now=int(clock()), pair=pair)
+    ticket = queue.claim(db, clock=clock, pair=pair)
     if ticket is None:
         return {"status": "recovery_hold" if on_recovery_hold(db) else "idle"}
     topic, version = ticket["topic"], ticket["version"]

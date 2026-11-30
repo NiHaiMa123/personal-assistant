@@ -46,6 +46,12 @@ def prepare(root, revision):
                          evidence="reported", source="fixture", now=1, expected=0)
                 sweep(db, 10)
             snapshot(path, root / "bundles" / store, revision=revision, store=store)
+            if store == "knowledge":
+                # These changes exist only in the surviving source after capture.
+                assert queue.complete(db, token=ticket["token"], evidence_ids=["interrupted"], now=4)
+                for key, observed in (("correction", 2), ("same-second", 1), ("late", 0)):
+                    queue.enqueue(db, evidence_id=key, topic="fixture", version="1", signal="correction",
+                                  observed=observed)
 
 
 def verify(root, revision):

@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Event
 import unittest
 
 from assistant_cli import knowledge_queue as queue
@@ -129,6 +129,38 @@ class KnowledgeQueueTests(unittest.TestCase):
         winner = next(claim for claim in claims if claim is not None)
         self.assertEqual(winner["evidence_ids"], ["race"])
         self.assertTrue(self.finish(winner))
+
+    def test_lease_clock_is_sampled_after_waiting_for_the_write_lock(self):
+        self.put("held")
+        initial = self.take()
+        deadline = initial["lease_until"]
+
+        def contend(operation, before, after):
+            waiting = Event()
+            ticks = [before]
+            def worker():
+                with closing(sqlite3.connect(self.path)) as other:
+                    other.set_trace_callback(lambda sql: waiting.set() if sql == "BEGIN IMMEDIATE" else None)
+                    return operation(other, clock=lambda: ticks[0])
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    future = pool.submit(worker)
+                    self.assertTrue(waiting.wait(3))
+                    ticks[0] = after
+                finally:
+                    self.db.commit()
+                return future.result(timeout=3)
+
+        def acknowledge(db, clock):
+            return queue.complete(db, token=initial["token"], evidence_ids=["held"], clock=clock)
+        self.assertFalse(contend(acknowledge, deadline - 1, deadline))
+        retry = contend(queue.claim, deadline - 1, deadline + 2)
+        self.assertEqual(retry["lease_until"], deadline + 2 + queue.LEASE_SECONDS)
+        self.assertEqual(retry["evidence_ids"], ["held"])
+        self.assertNotEqual(retry["token"], initial["token"])
+        self.assertFalse(self.finish(initial, when=deadline + 2))
+        self.assertTrue(self.finish(retry, when=deadline + 2))
 
     def test_cli_processes_share_committed_queue_and_reject_stale_ack(self):
         def run(*args, code=0):

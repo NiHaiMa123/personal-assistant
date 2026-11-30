@@ -45,3 +45,15 @@ fi
 gpg --homedir "$work/receiver" --batch --output "$work/restored.tar" --decrypt "$work/synthetic.gpg" 2>/dev/null
 tar -C "$work/unpacked" -xf "$work/restored.tar"
 python3 -m deploy.recovery_fixture verify "$work" "$revision"
+python3 -m assistant_cli.queue_recovery --recovered "$work/restored-knowledge/knowledge.sqlite3" \
+    --current "$work/source/knowledge.sqlite3" --details > "$work/queue-audit"
+python3 - "$work/queue-audit" <<'PY'
+import json, sys
+from pathlib import Path
+*diffs, summary = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+assert summary["total_ids"] == 5
+assert {(r["evidence_id"], r["difference"], r["current"]) for r in diffs} == {
+    ("interrupted", "state_changed", "completed"),
+    *((key, "current_only", "pending") for key in ("correction", "late", "same-second"))}
+print("queue audit passed: post-capture completion and three omitted inputs identified by ID")
+PY
