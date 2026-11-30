@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from assistant_cli import caption_handoff, knowledge_queue, knowledge_replay
+from assistant_cli.__main__ import connect
 from assistant_cli.media_captions import MAX_SUBTITLES
 
 BVID = "BV0000000000"
@@ -71,8 +72,39 @@ def main():
             assert next_ticket["evidence_ids"] == ["during"]
             replay = submit(raw)
             assert replay.returncode == 1 and json.loads(replay.stdout)["status"] == "lost_claim"
-            assert knowledge_queue.complete(db, token=next_ticket["token"], evidence_ids=["during"])
-        print("Windows subtitle handoff: one reviewed finding and one visual pointer; replay left the new claim intact.")
+            cli = [sys.executable, "-B", "-m"]
+            def recall(query):
+                cmd = [*cli, "assistant_cli.turn_preview", "fixture", "knowledge", query, "--knowledge-db", str(path)]
+                return json.loads(subprocess.check_output(cmd))["answer"]
+            query = "上次核对的「subtitle-fixture」怎么说？"
+            assert recall(query)["status"] == "pending"
+            current = json.loads(raw)
+            current["ticket"] = {k: next_ticket[k] for k in current["ticket"]}
+            current["packet"]["published"] = 2
+            corrected = "合成样例的开关已关闭"
+            current["packet"]["excerpts"][0]["reviewed_summary"] = corrected
+            assert submit(json.dumps(current).encode()).returncode == 0
+            accepted = recall(query)
+            assert accepted["status"] == "community_only" and corrected in accepted["text"]
+            assert "社区资料" in accepted["text"] and FINDING not in accepted["text"]
+            assert accepted["citations"][0]["url"] == base+"2"
+            knowledge_queue.enqueue(db, evidence_id="other-version", topic=pair[0], version="v2",
+                                    signal="first_topic", observed=now)
+            assert recall(query)["status"] == "version_needed"
+            assert recall("查知识 subtitle-fixture | v2")["status"] == "pending"
+            memory = Path(tmp)/"memory.sqlite"
+            connect(memory).close()
+            preview = [*cli, "assistant_cli.qq_memory", "--memory", str(memory), "--receipts", str(Path(tmp)/"receipts.sqlite"),
+                       "--owner", "fixture", "--scope", "demo", "--dialogue-session", "fresh", "--knowledge-db", str(path)]
+            event = dict(chat_scope="c2c", chat_id="fixture", user_id="fixture", message_id="one",
+                         content="查知识 subtitle-fixture | v1")
+            def message(event):
+                return json.loads(subprocess.check_output(preview, input=json.dumps(event).encode()))["preview"]
+            assert message(event | {"chat_scope": "group"}) is None
+            spoken = message(event)
+            assert corrected in spoken and base+"2" in spoken and message(event) is None
+        print("Reviewed subtitle recalled across processes; pending correction withheld, versions separated,"
+              " owner preview cited the correct part and second, stale handoff rejected.")
 
 
 if __name__ == "__main__":

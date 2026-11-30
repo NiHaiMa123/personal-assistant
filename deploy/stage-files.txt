@@ -11,6 +11,7 @@ assistant_cli/devin_canary.py
 assistant_cli/dialogue_policy.py
 assistant_cli/knowledge_queue.py
 assistant_cli/knowledge_public.py
+assistant_cli/knowledge_answer.py
 assistant_cli/knowledge_replay.py
 assistant_cli/knowledge_review.py
 assistant_cli/knowledge_terms.py

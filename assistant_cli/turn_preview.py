@@ -16,7 +16,7 @@ from .backup import on_recovery_hold
 from .dialogue_policy import historical_time, plan_turn, read_question
 from .profile import packet
 from .public_brief import BEIJING, RELEASE_SOURCES, fetch_release, release_evidence
-from . import knowledge_queue, knowledge_replay, knowledge_terms
+from . import knowledge_answer, knowledge_queue, knowledge_replay, knowledge_terms
 from .knowledge_public import RELEASE_PAIRS, latest
 from .release_followup import pending, supersede
 
@@ -94,6 +94,9 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
             review_db=None, review_id=None, observed=None, release_product=None, focus=None, allow_public=False, **signals):
     if on_recovery_hold(db):
         return {"status": "recovery_hold"}
+    selection = knowledge_answer.question(query)
+    if selection:
+        return {"answer": knowledge_answer.answer(review_db, selection, now)}
     signals = {"intent": None, "explicit_search": False, "asks_no_search": False, "needs_current": False,
                "uncertain_fact": False, "sensitive": False, **signals}
     inferred, detected_product, offline = read_question(query)

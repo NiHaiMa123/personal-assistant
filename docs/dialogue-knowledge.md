@@ -134,6 +134,8 @@ Linux 可另行运行 `sh deploy/check-media-quota.sh`。它需要可启动一�
 3. 在 Windows 上给同一个提取命令加 `--ticket ticket.json --published UNIX秒 --summary 12 "人工核对的简短结论"`。将该命令的标准输出通过 SSH 管道送到 VPS 的 `python3 -m assistant_cli.caption_review --db PATH --handoff-stdin`。仅此模式输出可交接的摘要包。本地预览和原始 SRT 留在 Windows。
 4. 接收端核对领取令牌、主题、版本和完整证据 ID。租约过期或重复提交会返回 `lost_claim`，须重新领取并核对本批证据。带视觉指代的命中只交接时间链接。
 
+在新的对话预览中加 `--knowledge-db PATH`，可问「上次核对的「护盾机制」怎么说？」或输入 `查知识 护盾机制 | v1`。只指定主题且库中有多个版本时，会先列出版本供选择。回答附核对时间和原始出处，字幕摘要标明社区来源，链接保留分 P 与秒数。尚有更正、冲突或官方更新待核对时，先显示待核对状态。指定同一知识库的本人单聊预览也支持这两种问法。
+
 隔离复跑使用 `deploy/stage_release.py SSH_ALIAS --oneshot media-captions`。VPS 缺少 FFmpeg 时，仅为这次验收从 PyPI 取得固定版本的 Linux 工具并核验 SHA-256，完成后清理。合成视频在无网络的服务内生成。[工具发行文件及校验和](https://pypi.org/project/imageio-ffmpeg/0.6.0/#files)
 
 ## 开发顺序和验收

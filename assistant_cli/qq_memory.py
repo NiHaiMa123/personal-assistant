@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from .context import build_context
 from .backup import on_recovery_hold
 from .dialogue_policy import read_question
-from . import knowledge_terms, profile_dialogue
+from . import knowledge_answer, knowledge_terms, profile_dialogue
 from .turn_preview import answer_text, prepare, previous_release_answer
 
 _UNAVAILABLE = "记忆暂时不可用，请稍后再试。"
@@ -64,18 +64,22 @@ class MemoryReplies:
         intent = None
         product = None
         follow = False
+        selection = None
         profile_command = profile_dialogue.parse(text) if self.profile_path is not None else None
         if not match and not profile_command:
             if not self.session:
                 return None
             if 0 < len(text) <= 1000:
                 intent, product, _ = read_question(text)
+                if self.knowledge_path is not None:
+                    selection = knowledge_answer.question(text)
                 if self.knowledge_path is None:
                     product = None
                 follow = bool(_FOLLOW.fullmatch(text))
             if follow:
                 intent = "recall_previous" if re.search("原来|之前是|上一版", text) else "recall_change"
-            if (not product and intent not in _RECALL) or (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text)):
+            if not selection and ((not product and intent not in _RECALL) or
+                    (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text))):
                 self._leave_topic(owner, mid, now)
                 return None
         try:
@@ -89,7 +93,7 @@ class MemoryReplies:
                 if receipt.execute("INSERT OR IGNORE INTO qq_memory_claim VALUES (?,?)",
                                    (mid, now)).rowcount != 1:
                     return None
-                return self._answer(receipt, owner, text, match, intent, follow, product, now, profile_command)
+                return self._answer(receipt, owner, text, match, intent, follow, product, now, profile_command, selection)
         except sqlite3.Error:
             return None
 
@@ -110,7 +114,7 @@ class MemoryReplies:
                         (self._session_key(owner), now, mid))
         except (OSError, sqlite3.Error):
             return
-    def _answer(self, receipt, owner, text, match, intent, follow, product, now, profile_command):
+    def _answer(self, receipt, owner, text, match, intent, follow, product, now, profile_command, selection):
         session_key = None
         previous = None
         if self.session:
@@ -133,8 +137,8 @@ class MemoryReplies:
                     # profile store. A crash must not replay an old proposal.
                     receipt.commit()
                     return profile_dialogue.reply(self.profile_path, self.scope, session_key, profile_command)
-                if product:
-                    return self._public_record(product, now)
+                if product or selection:
+                    return self._public_record(product, now, selection)
                 db.row_factory = sqlite3.Row
                 if match:
                     command, key = match.groups()
@@ -167,17 +171,21 @@ class MemoryReplies:
         except (sqlite3.Error, OSError, ValueError, OverflowError):
             return _UNAVAILABLE
 
-    def _public_record(self, product, now):
+    def _public_record(self, product, now, selection=None):
         uri = self.knowledge_path.resolve().as_uri() + "?mode=ro"
         try:
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as knowledge:
                 knowledge.execute("BEGIN")
+                if selection:
+                    return answer_text({"answer": knowledge_answer.answer(knowledge, selection, now)})
                 if product in knowledge_terms.PAIRS:
                     previous = knowledge_terms.previous_answer(knowledge, now, product)
                     return (answer_text({"previous_public_check": previous}) if previous
                             else f"本地还没有可引用的{knowledge_terms.LABELS[product]}记录。")
                 previous = previous_release_answer(knowledge, product, now)
         except sqlite3.Error:
+            if selection:
+                return "这次未能读取本地知识核验记录。"
             if product in knowledge_terms.PAIRS:
                 return "这次未能读取本地套餐核验记录。"
             return "这次未能读取本地版本核验记录。"
