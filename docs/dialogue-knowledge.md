@@ -127,6 +127,8 @@ Linux 可另行运行 `sh deploy/check-media-quota.sh`。它需要可启动一�
 
 已有本地媒体、平台字幕缺失时，在支持 systemd 的 Linux 上可运行 `python3 -m assistant_cli.media_captions FILE BV0000000000 1 关键词`。操作者提供一个分 P 对应的 MP4 或 Matroska 文件并指定 BV 与分 P；入口不解析网址。需要本地 FFmpeg 与启动一次性系统服务的权限。超过 6 MiB 或非普通文件直接跳过。每次仅处理一项，媒体副本、提取字幕、解码器临时文件共享同一个 8 MiB 临时盘，退出或超时会卸载。第一条字幕轨可转为文本时，返回最多八个命中时间戳和短片段，识别到“这里”“向左移”等提示时标记需看画面。无可读文本轨或未命中分别返回原因，知识队列保持原状。操作者复核后才可把摘要交给上面的 `caption_review`。
 
+如已从章节或字幕知道要看哪几秒，可附加 `--ocr-at 12 --ocr-at 18`。找不到字幕命中时，程序在同一临时盘逐帧取样，最多四个整秒，每帧最高 960 × 540。此功能需要 Tesseract 和简体中文、英文语言包。输出的 `scanned_seconds` 只涵盖实际识读的帧，`skipped_seconds` 列出越界或无法识读的位置。命中项带原视频的分 P、时间链接及 `method=ocr` 标记。屏幕文字可能误识，仍需对照原画面后再整理摘要。
+
 隔离复跑使用 `deploy/stage_release.py SSH_ALIAS --oneshot media-captions`。VPS 缺少 FFmpeg 时，仅为这次验收从 PyPI 取得固定版本的 Linux 工具并核验 SHA-256，完成后清理。合成视频在无网络的服务内生成。[工具发行文件及校验和](https://pypi.org/project/imageio-ffmpeg/0.6.0/#files)
 
 ## 开发顺序和验收

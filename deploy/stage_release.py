@@ -39,12 +39,18 @@ case "$4" in
             USER="$5" LOGNAME="$5" /usr/bin/python3 -B -m deploy.brief_highlight_oneshot "$6"
         printf 'VPS public brief oneshot passed for %s\n' "$1"
         exit 0 ;;
-    media-captions)
+    media-captions|media-ocr)
         if ! command -v ffmpeg >/dev/null; then
             /usr/bin/python3 -B deploy/fixture_ffmpeg.py "$work/ffmpeg"
             export PA_FFMPEG="$work/ffmpeg"
         fi
-        sh deploy/run-media-sandbox.sh fixture
+        if [ "$4" = media-ocr ]; then
+            sh deploy/fixture_ocr.sh "$work/ocr-stage"
+            export PA_OCR_USR="$work/ocr-stage/runtime/usr"
+            sh deploy/run-media-sandbox.sh ocr-fixture
+        else
+            sh deploy/run-media-sandbox.sh fixture
+        fi
         printf 'VPS media captions oneshot passed for %s\n' "$1"
         exit 0 ;;
     qq-dialogue) drill=deploy.qq_dialogue_oneshot ;;
@@ -133,7 +139,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "media-captions"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "media-captions", "media-ocr"), help="run just one transient service from the committed bundle")
     parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")
     parser.add_argument("--model-binary", help="absolute VPS Devin CLI path for the public highlight")
     args = parser.parse_args(argv)
