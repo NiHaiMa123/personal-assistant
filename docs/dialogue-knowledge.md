@@ -26,6 +26,22 @@
 
 离线验收覆盖四种情况：查资料期间新更正到达、旧时间戳的消息延迟导入、两条不同消息恰好同一秒、领取后重启。未纳入本轮的更正必须留在下一轮，已处理的证据不能重复领取。纯候选筛选仍可按时间判断新鲜度，但队列不以“复查完成时间”判定证据是否处理。
 
+#### 在独立测试库中复跑
+
+在仓库根目录运行以下命令，`--db` 指向测试目录下的 SQLite 文件。每次导入提供稳定、全库唯一的证据 ID。同一 ID 和相同元数据可以重放，更正使用新 ID。
+
+```sh
+fixture=$(mktemp -d)
+python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" enqueue e1 fixture-game v1 missing_source 100
+ticket=$(python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" claim)
+token=$(printf '%s' "$ticket" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
+python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" enqueue e2 fixture-game v1 correction 100
+python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" complete "$token" e1
+python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" claim
+```
+
+最后一次领取的证据清单应只有 `e2`。每批最多领取同一主题、同一版本的 32 个 ID，确认时须交回完整清单。领取有效期为 300 秒，截止时刻起可以重领原批次，重领会换发令牌。确认命令用退出码 1 表示拒绝。复跑队列的全部合成场景可执行 `python3 -m unittest discover -s tests -p 'test_knowledge_queue.py' -v`。
+
 例：第一次问某个游戏机制，若攻略说法冲突，先标“未证实”；后台查对应版本官方说明，再选一个针对该机制的实测。下一次同类问题直接用已核验的路子，还要复查版本是否过期。
 
 ## 4. B 站只在受控边界内跑

@@ -1,6 +1,6 @@
 """Plan bounded knowledge review from already-sanitized records."""
 __all__ = ["plan_reviews"]
-_SIGNAL_PRIORITY = {
+SIGNAL_PRIORITY = {
     "correction": 0,
     "source_conflict": 1,
     "official_update": 2,
@@ -10,6 +10,12 @@ _SIGNAL_PRIORITY = {
 _SOURCE_PLAN = ("official_first", "community_evidence_if_needed")
 _THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60
 _MAX_TEXT_LENGTH = 128
+
+
+def valid_label(value):
+    return (isinstance(value, str) and bool(value.strip()) and value.isprintable()
+            and len(value) <= _MAX_TEXT_LENGTH)
+
 def plan_reviews(events, checked, *, now, limit=3):
     """Return a bounded, prioritized list of knowledge-review candidates.
     Invalid event records are ignored. Events must not be in the future, must
@@ -41,7 +47,7 @@ def plan_reviews(events, checked, *, now, limit=3):
     selected = {}
 
     def rank(item):
-        return (_SIGNAL_PRIORITY[item['signal']], -item['observed'], item['topic'], item['version'])
+        return (SIGNAL_PRIORITY[item['signal']], -item['observed'], item['topic'], item['version'])
     for record in event_iterator:
         if not isinstance(record, dict):
             continue
@@ -49,21 +55,9 @@ def plan_reviews(events, checked, *, now, limit=3):
         version = record.get("version")
         signal = record.get("signal")
         observed = record.get("observed")
-        if (
-            not isinstance(topic, str)
-            or not topic.strip()
-            or not topic.isprintable()
-            or len(topic) > _MAX_TEXT_LENGTH
-        ):
+        if not valid_label(topic) or not valid_label(version):
             continue
-        if (
-            not isinstance(version, str)
-            or not version.strip()
-            or not version.isprintable()
-            or len(version) > _MAX_TEXT_LENGTH
-        ):
-            continue
-        if not isinstance(signal, str) or signal not in _SIGNAL_PRIORITY:
+        if not isinstance(signal, str) or signal not in SIGNAL_PRIORITY:
             continue
         if isinstance(observed, bool) or not isinstance(observed, int):
             continue

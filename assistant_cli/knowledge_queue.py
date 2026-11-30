@@ -1,0 +1,172 @@
+"""Offline review queue for sanitized, individually identified evidence."""
+
+import argparse
+from contextlib import closing
+import json
+import sqlite3
+import time
+from uuid import uuid4
+
+from .knowledge_review import SIGNAL_PRIORITY, valid_label
+
+
+BATCH_SIZE = 32
+LEASE_SECONDS = 300
+
+
+def init(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS knowledge_job (
+            id INTEGER PRIMARY KEY,
+            topic TEXT NOT NULL,
+            version TEXT NOT NULL,
+            token TEXT NOT NULL UNIQUE,
+            lease_until INTEGER NOT NULL,
+            completed INTEGER
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS knowledge_active
+            ON knowledge_job(topic, version) WHERE completed IS NULL;
+        CREATE INDEX IF NOT EXISTS knowledge_retry
+            ON knowledge_job(lease_until) WHERE completed IS NULL;
+        CREATE TABLE IF NOT EXISTS knowledge_evidence (
+            evidence_id TEXT PRIMARY KEY NOT NULL,
+            topic TEXT NOT NULL,
+            version TEXT NOT NULL,
+            signal TEXT NOT NULL,
+            priority INTEGER NOT NULL,
+            observed INTEGER NOT NULL,
+            job_id INTEGER REFERENCES knowledge_job(id)
+        );
+        CREATE INDEX IF NOT EXISTS knowledge_pending
+            ON knowledge_evidence(priority, observed DESC, topic, version, evidence_id)
+            WHERE job_id IS NULL;
+        CREATE INDEX IF NOT EXISTS knowledge_batch
+            ON knowledge_evidence(topic, version, priority, observed DESC, evidence_id)
+            WHERE job_id IS NULL;
+        CREATE INDEX IF NOT EXISTS knowledge_members
+            ON knowledge_evidence(job_id, evidence_id) WHERE job_id IS NOT NULL;
+    """)
+
+
+def enqueue(db, *, evidence_id, topic, version, signal, observed):
+    """Import one eligible signal. Replaying a stable ID is a no-op."""
+    if not all(valid_label(label) for label in (evidence_id, topic, version)):
+        raise ValueError("expected short printable evidence ID, topic and version")
+    if not isinstance(signal, str) or signal not in SIGNAL_PRIORITY:
+        raise ValueError("invalid review signal")
+    if type(observed) is not int:
+        raise ValueError("observed must be an integer epoch")
+    db.execute("BEGIN IMMEDIATE")
+    with db:
+        fields = (topic, version, signal, observed)
+        previous = db.execute("""
+            SELECT topic, version, signal, observed FROM knowledge_evidence
+            WHERE evidence_id=?
+        """, (evidence_id,)).fetchone()
+        if previous is not None:
+            if tuple(previous) != fields:
+                raise ValueError("evidence ID reused with different metadata")
+            return False
+        db.execute("""
+            INSERT INTO knowledge_evidence(evidence_id, topic, version, signal, observed, priority)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (evidence_id, *fields, SIGNAL_PRIORITY[signal]))
+        return True
+
+
+def _members(db, job_id):
+    return [row[0] for row in db.execute("""
+        SELECT evidence_id FROM knowledge_evidence WHERE job_id=? ORDER BY evidence_id
+    """, (job_id,))]
+
+
+def claim(db, *, now):
+    """Retry an expired batch first, or freeze up to BATCH_SIZE pending IDs."""
+    db.execute("BEGIN IMMEDIATE")
+    with db:
+        retry = db.execute("""
+            SELECT id, topic, version FROM knowledge_job
+            WHERE completed IS NULL AND lease_until<=? ORDER BY lease_until, id LIMIT 1
+        """, (now,)).fetchone()
+        token = uuid4().hex
+        deadline = now + LEASE_SECONDS
+        if retry is not None:
+            job_id, topic, version = retry
+            db.execute("UPDATE knowledge_job SET token=?, lease_until=? WHERE id=?",
+                       (token, deadline, job_id))
+        else:
+            pair = db.execute("""
+                SELECT e.topic, e.version FROM knowledge_evidence e
+                WHERE e.job_id IS NULL AND e.observed<=? AND NOT EXISTS (
+                    SELECT 1 FROM knowledge_job j WHERE j.topic=e.topic
+                    AND j.version=e.version AND j.completed IS NULL
+                )
+                ORDER BY e.priority, e.observed DESC, e.topic, e.version, e.evidence_id LIMIT 1
+            """, (now,)).fetchone()
+            if pair is None:
+                return None
+            topic, version = pair
+            job_id = db.execute("""
+                INSERT INTO knowledge_job(topic, version, token, lease_until) VALUES (?, ?, ?, ?)
+            """, (topic, version, token, deadline)).lastrowid
+            db.execute("""
+                UPDATE knowledge_evidence SET job_id=? WHERE evidence_id IN (
+                    SELECT evidence_id FROM knowledge_evidence
+                    WHERE topic=? AND version=? AND job_id IS NULL AND observed<=?
+                    ORDER BY priority, observed DESC, evidence_id LIMIT ?
+                )
+            """, (job_id, topic, version, now, BATCH_SIZE))
+        return {"topic": topic, "version": version, "token": token, "lease_until": deadline,
+                "evidence_ids": _members(db, job_id)}
+
+
+def complete(db, *, token, evidence_ids, now):
+    """Acknowledge only the exact batch held by the current, unexpired worker."""
+    if not isinstance(evidence_ids, (list, tuple)) or not all(map(valid_label, evidence_ids)):
+        return False
+    supplied_ids = sorted(evidence_ids)
+    db.execute("BEGIN IMMEDIATE")
+    with db:
+        job = db.execute("""
+            SELECT id FROM knowledge_job WHERE token=? AND completed IS NULL AND lease_until>?
+        """, (token, now)).fetchone()
+        if job is None or supplied_ids != _members(db, job[0]):
+            return False
+        db.execute("UPDATE knowledge_job SET completed=? WHERE id=?", (now, job[0]))
+        return True
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", required=True, help="path to the offline queue database")
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("enqueue")
+    for name in ("evidence_id", "topic", "version"):
+        add.add_argument(name)
+    add.add_argument("signal", choices=SIGNAL_PRIORITY)
+    add.add_argument("observed", type=int)
+    commands.add_parser("claim")
+    ack = commands.add_parser("complete")
+    ack.add_argument("token")
+    ack.add_argument("evidence_ids", nargs="+")
+    args = vars(parser.parse_args(argv))
+    with closing(sqlite3.connect(args.pop("db"), timeout=10)) as db:
+        init(db)
+        command = args.pop("command")
+        if command == "enqueue":
+            try:
+                result = {"inserted": enqueue(db, **args)}
+            except ValueError as exc:
+                parser.error(str(exc))
+        elif command == "claim":
+            result = claim(db, now=int(time.time()))
+        else:
+            result = {"completed": complete(db, now=int(time.time()), **args)}
+    print(json.dumps(result, ensure_ascii=False))
+    if command == "complete" and not result["completed"]:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
