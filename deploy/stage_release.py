@@ -24,6 +24,7 @@ trap 'exit 1' HUP INT TERM
 cd "$stage"
 tar -xzf -
 sh deploy/check-stage.sh
+if [ "$3" = quota ]; then sh deploy/check-media-quota.sh; fi
 if [ "$2" = public ]; then
     /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" run --public
     /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" health
@@ -69,6 +70,7 @@ def main(argv=None):
     parser.add_argument("target", help="SSH alias or user@host")
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
+    parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]*", args.target):
         parser.error("expected an SSH alias or user@host")
@@ -78,7 +80,8 @@ def main(argv=None):
     if args.identity:
         ssh.extend(["-o", "IdentitiesOnly=yes", "-i", str(args.identity)])
     remote = shlex.join(["sh", "-c", REMOTE, "stage", revision,
-                         "public" if args.verify_public else "fixture"])
+                         "public" if args.verify_public else "fixture",
+                         "quota" if args.verify_media_quota else "skip"])
     return subprocess.run([*ssh, args.target, remote], input=archive).returncode
 
 

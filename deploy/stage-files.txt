@@ -2,6 +2,7 @@ README.md
 assistant_cli/__init__.py
 assistant_cli/__main__.py
 assistant_cli/backup.py
+assistant_cli/caption_review.py
 assistant_cli/context.py
 assistant_cli/devin_canary.py
 assistant_cli/dialogue_policy.py
@@ -9,6 +10,7 @@ assistant_cli/knowledge_queue.py
 assistant_cli/knowledge_public.py
 assistant_cli/knowledge_replay.py
 assistant_cli/knowledge_review.py
+assistant_cli/location_share.py
 assistant_cli/profile.py
 assistant_cli/public_brief.py
 assistant_cli/qq_memory.py
@@ -18,6 +20,7 @@ assistant_cli/swe_gate.py
 assistant_cli/tasks.py
 assistant_cli/turn_preview.py
 deploy/check-encrypted-restore.sh
+deploy/check-media-quota.sh
 deploy/check-stage.sh
 deploy/digest_reconcile.py
 deploy/qq_digest.py
@@ -40,6 +43,7 @@ docs/recovery.md
 docs/swe-cost-guard.md
 docs/task-followups.md
 tests/test_backup.py
+tests/test_caption_review.py
 tests/test_context.py
 tests/test_core.py
 tests/test_devin_canary.py
@@ -48,6 +52,7 @@ tests/test_knowledge_queue.py
 tests/test_knowledge_public.py
 tests/test_knowledge_replay.py
 tests/test_knowledge_review.py
+tests/test_location_share.py
 tests/test_public_brief.py
 tests/test_profile_review.py
 tests/test_qq_digest.py

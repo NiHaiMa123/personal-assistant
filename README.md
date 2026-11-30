@@ -84,3 +84,9 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 `python3 -m assistant_cli.reset_replay --db "$scratch/reset.sqlite" --registry registry.json --posts posts.json` 回放经标注的公开帖子，输出变更预览及上下文缺口数。来源表按产品列出小写账号与角色，例如 `{"codex":{"fixtureofficial":"publisher","fixturereporter":"reporter"}}`。帖子列表包含 `url`、`parent`（根帖填 null）、`product`、`cycle`、`statement`、`summary`、`observed` 和 `expires`。时间为 Unix 秒。产品支持 codex、gemini、antigravity。人工标注的语义支持 context、indirect、announcement、correction、withdrawal。可信采集端负责核对原帖作者、正文和回复链接。回放按产品和批次保留短摘要，补到父帖后再判断回复；发布者确认只表明公开声明。
 
 日报结果核对可单独运行 `python3 -m deploy.digest_reconcile --db 测试库 YYYY-MM-DD status`。查证提供方结果后，用 `record 原始attempted值 accepted或not_delivered --reference 证据编号` 记录到准确的当次预约。迟到回执和手工结果矛盾时保留双方依据，重启后仍报告冲突。此入口只操作明确指定的数据库。
+
+### 本人主动分享一次位置
+
+`python3 -m assistant_cli.location_share share --ttl-seconds 600` 从标准输入读取一条 JSON，包含规范 UUID 格式的 `id`、数值 `latitude`、`longitude` 和观察时间 `observed`（Unix 秒）。该本地所有者入口没有设备定位权限。建议用虚构坐标在临时状态目录复跑。
+
+`show` 只在有效期内展示最后一次分享的约略位置和观察时间。`clear` 立即移除坐标并拦截撤销前的迟到输入。时间从观察时起算，最多 24 小时；过期坐标在下次访问时清理。本地防重记录只含 ID 摘要和时间，保留至最长重放期限。独立位置库未接模型、QQ 或备份流程。

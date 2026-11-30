@@ -56,6 +56,10 @@ python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" claim
 
 **Git 只收通用接口、文档与合成测试。** 原项目及本地适配配置、登录态、原视频和转写不上传，不传给开发模型。私人历史、画像和真实来源库也不进 Git；发布只走明确文件白名单。
 
+`python3 -m assistant_cli.caption_review --db PATH --packet FILE` 接收本地整理过的摘要包。包包含 topic、version、bvid、part、published 和 excerpts，最多 8 条。每条提供 second、needs_visual、reviewed_summary；需要画面时摘要留空（JSON null）。无字幕或全都需要看图时，原作业继续待核查。
+
+Linux 可另行运行 `sh deploy/check-media-quota.sh`。它需要可启动一次性系统单元的权限，使用私有网络、只读根目录和整个作业共享的 8 MiB tmpfs。父进程和子进程都必须实际收到 ENOSPC，随后清理作业目录。这里验证的是同时占用的临时空间上限，未测试原 Windows 桥，也没有调用下载、OCR 或 ASR 工具。
+
 ## 开发顺序和验收
 
 1. 搜索决策和最小记忆包，同一套测试证明短答不滥搜、实际事实会搜、用户明确不搜时不调用。
