@@ -66,3 +66,15 @@ class ResetReplayTests(unittest.TestCase):
         future = self.post(3, "announcement", observed=55)
         self.assertEqual(self.run_posts(older, newest, future)["changes"], [])
         self.assertEqual(self.run_posts(future, now=55)["changes"][0]["sources"], [future["url"]])
+
+    def test_banked_grant_is_separate_from_global_reset_and_legacy_state(self):
+        legacy = self.post(1, "announcement")
+        self.run_posts(legacy)
+        self.assertFalse(self.run_posts(legacy | {"event_type": "unspecified"})["changes"])
+        banked = self.post(2, "announcement", event_type="banked_credit")
+        global_reset = self.post(3, "announcement", event_type="global_reset")
+        result = self.run_posts(banked, global_reset)
+        self.assertEqual({r["event_type"] for r in result["changes"]}, {"banked_credit", "global_reset"})
+        self.assertTrue(all(r["cycle"] == "example-1" for r in result["changes"]))
+        crossed = self.post(4, "correction", parent=banked["url"], event_type="global_reset")
+        self.assertEqual(self.run_posts(crossed), {"changes": [], "context_gaps": 1})

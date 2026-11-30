@@ -13,6 +13,7 @@ assistant_cli/knowledge_review.py
 assistant_cli/location_share.py
 assistant_cli/profile.py
 assistant_cli/public_brief.py
+assistant_cli/public_highlight.py
 assistant_cli/qq_memory.py
 assistant_cli/reset_replay.py
 assistant_cli/review_preview.py
@@ -54,6 +55,7 @@ tests/test_knowledge_replay.py
 tests/test_knowledge_review.py
 tests/test_location_share.py
 tests/test_public_brief.py
+tests/test_public_highlight.py
 tests/test_profile_review.py
 tests/test_qq_digest.py
 tests/test_qq_memory.py

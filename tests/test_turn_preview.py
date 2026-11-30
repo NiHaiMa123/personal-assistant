@@ -72,3 +72,14 @@ class DialogueTurnTests(unittest.TestCase):
         source.assert_not_called()
         source.side_effect = TimeoutError()
         self.assertEqual(self.turn(release_lookup=source)["public_answer"]["status"], "unverified")
+
+    def test_short_memory_answer_correction_and_abstention_share_original_evidence(self):
+        params = dict(scope="play", kind="fact", key="集合", source="fixture")
+        old = remember(self.memory, **params, value="九点，暂定", now=5)
+        new = remember(self.memory, **params, value="八点半，已确认", now=10)
+        short = self.turn(intent="recall", query="集合时间")["answer"]
+        self.assertEqual(short["text"], "八点半，已确认")
+        changed = self.turn(intent="recall_change", query="集合时间跟以前有变化吗？")["answer"]
+        self.assertIn("九点，暂定", changed["text"])
+        self.assertEqual([r["id"] for r in changed["citations"]], [new, old])
+        self.assertEqual(self.turn(intent="recall", query="到账了吗")["answer"]["citations"], [])

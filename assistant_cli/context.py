@@ -11,7 +11,7 @@ def norm(value):
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
 def build_context(db, *, scope, query, now, focus=None, prior=False, as_of=None,
-                  max_bytes=2400):
+                  max_bytes=2400, compare_current=False, prior_kind=None):
     if not MIN_BYTES <= max_bytes <= MAX_BYTES:
         raise ValueError("context budget must be between 512 and 8192 UTF-8 bytes")
     if not norm(query) or len(query) > 1000 or not norm(scope):
@@ -39,10 +39,10 @@ def build_context(db, *, scope, query, now, focus=None, prior=False, as_of=None,
     if prior:
         previous = db.execute("""SELECT id,kind,key,value,source,since,superseded,expires
             FROM memory WHERE scope=? AND key=? AND kind NOT IN ('alias','subscription','feedback')
-            AND superseded<=? AND since<superseded
-            ORDER BY superseded DESC,id DESC LIMIT 1""", (scope,focus,now)).fetchone()
+            AND superseded<=? AND since<superseded AND (? IS NULL OR kind=?)
+            ORDER BY superseded DESC,id DESC LIMIT 1""", (scope,focus,now,prior_kind,prior_kind)).fetchone()
         matches = [previous] if previous else []
-    elif not focus and as_of is None and any(a in needle for a in ("之前","原来","以前")):
+    elif not focus and not compare_current and as_of is None and any(a in needle for a in ("之前","原来","以前")):
         # A historical request without an explicit date or a known fact is not
         # resolved by guessing which change the owner is referring to.
         matches = []

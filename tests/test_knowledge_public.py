@@ -79,3 +79,15 @@ class PublicReviewTests(TestCase):
         self.assertEqual(self.run_worker(fetch)["status"], "recovery_hold")
         self.assertIsNone(public.latest(self.db))
         fetch.assert_not_called()
+
+    def test_gemini_source_is_checked_against_its_own_repository(self):
+        pair = public.RELEASE_PAIRS["gemini-cli"]
+        self.put("gemini", pair)
+        self.assertEqual(public.run_one(self.db, fetch=lambda: self.row("v1"), product="gemini-cli",
+                                        clock=lambda: self.now)["status"], "retry_pending")
+        self.now += queue.LEASE_SECONDS
+        url = "https://github.com/google-gemini/gemini-cli/releases/tag/v1"
+        result = public.run_one(self.db, fetch=lambda: self.row("v1") | {"html_url": url},
+                                product="gemini-cli", clock=lambda: self.now)
+        self.assertEqual(result["citations"][0]["url"], url)
+        self.assertIsNone(public.latest(self.db))

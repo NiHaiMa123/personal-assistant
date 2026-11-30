@@ -17,3 +17,8 @@ that either limit exists. Do not enable auto-reload, buy credits, or change a
 subscription as part of the integration. Until that account guard is verified,
 this synthetic runner uses the existing free-only preflight. See
 [Devin plan and on-demand usage](https://docs.devin.ai/admin/billing/self-serve#on-demand-credits).
+
+The same account can run `python -m assistant_cli.public_highlight --binary /absolute/path/to/devin`
+for one public daily brief preview. It constructs candidates locally from a recent upstream
+release and dated, reviewed public offers. The selected ID resolves to the original text, date
+and source. The output records whether the CLI or the local fallback made the selection.

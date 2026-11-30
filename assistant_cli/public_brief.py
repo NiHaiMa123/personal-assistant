@@ -18,6 +18,7 @@ BEIJING = timezone(timedelta(hours=8))
 MAX_INPUT = 1024 * 1024
 MAX_REPORT = 65536
 REPO = "openai/codex"
+RELEASE_SOURCES = {"codex": ("Codex", REPO), "gemini-cli": ("Gemini CLI", "google-gemini/gemini-cli")}
 
 
 @dataclass(frozen=True)
@@ -46,11 +47,12 @@ OFFERS = (
 )
 
 
-def fetch_release():
-    # One fixed anonymous GET. No redirects, authentication or source-provided URLs.
+def fetch_release(product="codex"):
+    # Only the reviewed repository identifiers can enter the anonymous request.
+    _, repo = RELEASE_SOURCES[product]
     connection = http.client.HTTPSConnection("api.github.com", timeout=8)
     try:
-        connection.request("GET", f"/repos/{REPO}/releases/latest", headers={
+        connection.request("GET", f"/repos/{repo}/releases/latest", headers={
             "User-Agent": "personal-assistant-public-brief", "Accept": "application/vnd.github+json"})
         response = connection.getresponse()
         if response.status != 200:
@@ -67,13 +69,14 @@ def read_release(stream):
     return json.loads(data)
 
 
-def release_evidence(row, now):
+def release_evidence(row, now, product="codex"):
     if not isinstance(row, dict) or row.get("draft") is not False or row.get("prerelease") is not False:
         raise ValueError("expected a stable release")
     tag = row.get("tag_name")
     if not isinstance(tag, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", tag):
         raise ValueError("invalid release tag")
-    url = f"https://github.com/{REPO}/releases/tag/{tag}"
+    _, repo = RELEASE_SOURCES[product]
+    url = f"https://github.com/{repo}/releases/tag/{tag}"
     if row.get("html_url") != url or not isinstance(row.get("published_at"), str):
         raise ValueError("invalid release reference")
     published = datetime.fromisoformat(row["published_at"])

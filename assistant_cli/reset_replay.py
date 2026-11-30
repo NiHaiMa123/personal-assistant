@@ -14,6 +14,7 @@ from .knowledge_review import valid_label
 POST = re.compile(r"https://x\.com/([a-zA-Z0-9_]{1,15})/status/[0-9]{1,22}")
 PRODUCTS = ("codex", "gemini", "antigravity")
 STATEMENTS = ("context", "indirect", "announcement", "correction", "withdrawal")
+EVENT_TYPES = ("unspecified", "global_reset", "banked_credit")
 
 
 def _load(path):
@@ -27,16 +28,20 @@ def _load(path):
 def _index(posts, registry):
     index = {}
     for post in posts:
-        if not isinstance(post, dict) or set(post) != {
+        if not isinstance(post, dict) or set(post) - {"event_type"} != {
             "url", "parent", "product", "cycle", "statement", "summary", "observed", "expires"
         }:
             raise ValueError("unexpected post fields")
         product, statement = post["product"], post["statement"]
-        if (product not in PRODUCTS or statement not in STATEMENTS or not valid_label(post["cycle"])
+        event_type = post.get("event_type", "unspecified")
+        if (product not in PRODUCTS or statement not in STATEMENTS or event_type not in EVENT_TYPES
+                or not valid_label(post["cycle"])
                 or not valid_label(post["summary"]) or type(post["observed"]) is not int
                 or type(post["expires"]) is not int or not 0 <= post["observed"] < post["expires"] < 2**63
                 or not isinstance(post["url"], str)):
             raise ValueError("invalid post metadata")
+        if event_type == "unspecified" and "event_type" in post:
+            post = {k: v for k, v in post.items() if k != "event_type"}
         match = POST.fullmatch(post["url"])
         parent = post["parent"]
         if not match or (parent is not None and (not isinstance(parent, str) or not POST.fullmatch(parent))):
@@ -90,7 +95,10 @@ def replay(db, posts, registry, now):
         for url, (post, role) in index.items():
             if role not in ("publisher", "reporter", "context"):
                 continue
-            pair = (post["product"], post["cycle"])
+            # Printable cycle labels cannot contain NUL. Keep old untyped keys
+            # intact while giving explicitly different events distinct state.
+            cycle_key = (post["event_type"] + "\0" if "event_type" in post else "") + post["cycle"]
+            pair = (post["product"], cycle_key)
             encoded = json.dumps(post, sort_keys=True)
             old = db.execute("SELECT metadata FROM reset_post WHERE url=?", (url,)).fetchone()
             if old and old[0] != encoded:
@@ -142,7 +150,8 @@ def _resolve(db, product, cycle, index, now):
                (product, cycle, post["observed"], phase, summary, url))
     if prior and tuple(prior) == (phase, summary):
         return None, gaps
-    return {"product": product, "cycle": cycle, "phase": phase, "summary": summary,
+    return {"product": product, "cycle": post["cycle"], "event_type": post.get("event_type", "unspecified"),
+            "phase": phase, "summary": summary,
             "sources": [link for link, _, _ in tips]}, gaps
 
 

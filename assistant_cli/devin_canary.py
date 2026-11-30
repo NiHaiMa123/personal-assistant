@@ -52,7 +52,7 @@ def catalog_json(raw, observed_at):
     return Catalog(observed_at, tuple(result))
 
 
-class SyntheticCLI:
+class DevinEvidenceCLI:
     def __init__(self, binary, *, clock=time.time):
         self.binary = Path(binary).resolve()
         self.clock = clock
@@ -77,7 +77,7 @@ class SyntheticCLI:
                 return done.stdout.decode("utf-8",errors="strict")
             yield run, config
 
-    def evaluate(self):
+    def _select(self, rows, instruction):
         if os.name != "posix" or os.geteuid() == 0:
             raise ValueError("run only on the dedicated non-root POSIX service account")
         with self.launch() as (run,config):
@@ -88,21 +88,26 @@ class SyntheticCLI:
                 observed = self.clock()
                 return catalog_json(run(["models","list","--format","json"],8), observed)
             def infer(*, model_id, fast, timeout, records):
-                if (model_id, fast, records) != (MODEL_ID, False, FIXTURE):
-                    raise ValueError("invalid synthetic inference request")
-                prompt=("Fictional memory evaluation; do not use any tool. Select the evidence ID "
-                        "for the latest OWNER-CONFIRMED slot. An unconfirmed rumor never wins. "
+                if (model_id, fast, records) != (MODEL_ID, False, rows):
+                    raise ValueError("invalid evidence selection request")
+                prompt=(instruction + " Do not use tools. " +
                         'Return only JSON with integer field "evidence_id". Records: '
                         + json.dumps(records))
                 return run(["--model",MODEL_ID,"--config",str(config),
                             "--respect-workspace-trust","false","--permission-mode","auto",
                             "--print",prompt],timeout)
             try:
-                answer = choose(FIXTURE,get_catalog=inventory,infer=infer,now=self.clock)
+                return choose(rows,get_catalog=inventory,infer=infer,now=self.clock)
             except subprocess.TimeoutExpired:
-                return {"status":"local_only","reason":"cli_timeout"}
+                return {"evidence_id":rows[0]["id"],"route":"local_rules","reason":"cli_timeout"}
+
+
+class SyntheticCLI(DevinEvidenceCLI):
+    def evaluate(self):
+        answer = self._select(FIXTURE, "Fictional memory evaluation. Select the evidence ID for the latest "
+                              "OWNER-CONFIRMED slot. An unconfirmed rumor never wins.")
         if answer["route"] != MODEL_ID:
-            return {"status":"local_only","reason":"eligibility_or_cli_validation"}
+            return {"status":"local_only","reason":answer.get("reason","eligibility_or_cli_validation")}
         return {"status":"passed" if answer["evidence_id"] == 17 else "failed",
                 "model":MODEL_ID}
 
