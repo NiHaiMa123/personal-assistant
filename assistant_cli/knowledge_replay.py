@@ -142,14 +142,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True)
     parser.add_argument("--catalog", type=Path, required=True)
+    parser.add_argument("--pair", nargs=2, metavar=("TOPIC", "VERSION"), help="claim only this topic and version")
     args = parser.parse_args(argv)
     try:
         rows = read_catalog(args.catalog)
+        if args.pair and not any((r["topic"], r["version"]) == tuple(args.pair)
+                                 and r["published"] <= time.time() for r in rows):
+            print(json.dumps({"status": "missing_catalog_pair"}))
+            return 2
         def lookup(topic, version):
             return (r for r in rows if (r["topic"], r["version"]) == (topic, version))
         with closing(sqlite3.connect(args.db, timeout=10)) as db:
             init(db)
-            result = review_once(db, lookup)
+            result = review_once(db, lookup, pair=args.pair)
     except (ValueError, OSError, sqlite3.Error) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False))

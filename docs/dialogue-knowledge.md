@@ -22,7 +22,7 @@
 
 ### 用合成会话证据接入队列
 
-本地所有者可以给一个项目的一个渠道指定历史起点、授权截止时间和每条记录的保留秒数。授权时可选允许补查的公开产品。导入端持对应授权编号提交已整理的引用和短摘要。该入口只接受本地标准输入；真实渠道的身份验证与接入仍需单独验收。
+本地所有者可以给一个项目的一个渠道指定历史起点、授权截止时间和每条记录的保留秒数。授权时可选固定公开产品，也可用 `--pair 公开主题 版本` 指定允许进入公共队列的精确标签。导入端持对应授权编号提交已整理的引用和短摘要。该入口只接受本地标准输入；真实渠道的身份验证与接入仍需单独验收。
 
 以下 Linux 示例在独立状态目录运行：
 
@@ -32,6 +32,10 @@
     grant=$(python3 -m assistant_cli.conversation_evidence grant demo 虚构渠道 --since "$now" --until "$((now+600))" --retention 300 --product codex | python3 -c 'import json,sys; print(json.load(sys.stdin)["grant"])')
     printf '{"reference":"fixture-1","summary":"版本来源需要核对","observed":%s,"product":"codex","signal":"missing_source"}\n' "$now" | python3 -m assistant_cli.conversation_evidence ingest "$grant"
     python3 -m assistant_cli.conversation_evidence queue "$grant" --knowledge-db "$fixture/queue.sqlite"
+
+例如，授权参数 `--pair 虚构护盾机制 v2` 允许带 `"topic":"虚构护盾机制","version":"v2","signal":"source_conflict"` 的记录申请补查。换成 v1 或另一个主题会返回 `outside_scope`。可在创建授权时重复使用 `--pair`。修改现有授权范围须先撤销，再发放新的授权编号。
+
+对这样产生的作业，用 `python3 -m assistant_cli.knowledge_replay --db PATH --catalog FILE --pair 虚构护盾机制 v2` 读取本地来源目录。目录缺少该版本的有效来源时，命令返回 `missing_catalog_pair` 并保留作业。核验后，在绑定同一知识库的新会话中输入 `查知识 虚构护盾机制 | v2`，即可回看结论和出处。商品权益与 CLI 稳定版继续通过对应的 `--product` 授权。
 
 记录的有效期取观察时间加保留秒数与授权截止时间中的较早值。每次访问会清理已过期的行。用 `show 授权编号 引用` 查看，`forget 授权编号 引用` 删除单条，`revoke 授权编号` 删除该授权和关联条目。单条删除保留限期的防重标记，旧引用重放不会恢复摘要。更正使用新引用，迟到记录按自身有效期判断。
 
