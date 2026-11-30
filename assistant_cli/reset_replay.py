@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from http.client import HTTPException
 import json
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import sqlite3
 import time
 
 from .knowledge_review import valid_label
+from . import reset_sources
 
 
 POST = re.compile(r"https://x\.com/([a-zA-Z0-9_]{1,15})/status/[0-9]{1,22}")
@@ -25,10 +27,20 @@ def _load(path):
     return json.loads(data)
 
 
+def _publisher(url):
+    if isinstance(url, str):
+        match = POST.fullmatch(url)
+        if match:
+            return match[1].lower()
+        if reset_sources.GEMINI_RELEASE.fullmatch(url):
+            return reset_sources.GEMINI_PUBLISHER
+    return None
+
+
 def _index(posts, registry):
     index = {}
     for post in posts:
-        if not isinstance(post, dict) or set(post) - {"event_type"} != {
+        if not isinstance(post, dict) or set(post) - {"event_type", "original_sha256"} != {
             "url", "parent", "product", "cycle", "statement", "summary", "observed", "expires"
         }:
             raise ValueError("unexpected post fields")
@@ -42,17 +54,21 @@ def _index(posts, registry):
             raise ValueError("invalid post metadata")
         if event_type == "unspecified" and "event_type" in post:
             post = {k: v for k, v in post.items() if k != "event_type"}
-        match = POST.fullmatch(post["url"])
+        publisher = _publisher(post["url"])
         parent = post["parent"]
-        if not match or (parent is not None and (not isinstance(parent, str) or not POST.fullmatch(parent))):
+        if (not publisher or (publisher == reset_sources.GEMINI_PUBLISHER and product != "gemini")
+                or (parent is not None and not _publisher(parent))):
             raise ValueError("expected a public post reference")
+        if "original_sha256" in post and (not isinstance(post["original_sha256"], str)
+                                         or not re.fullmatch("[0-9a-f]{64}", post["original_sha256"])):
+            raise ValueError("invalid original digest")
         url = post["url"]
         if url in index and index[url][0] != post:
             raise ValueError("post reference reused with different metadata")
         roles = registry.get(product, {})
         if not isinstance(roles, dict):
             raise ValueError("invalid publisher registry")
-        role = roles.get(match[1].lower())
+        role = roles.get(publisher)
         if role is None and statement == "context":
             role = "context"
         index[url] = (post, role)
@@ -74,12 +90,24 @@ def _ancestors(post, index):
     return seen
 
 
-def replay(db, posts, registry, now):
+def replay(db, posts, registry, now=None, *, check_original=None, clock=time.time):
     """Append reviewed observations and re-evaluate the affected conversations."""
     if not isinstance(registry, dict) or not isinstance(posts, list) or len(posts) > 256:
         raise ValueError("invalid public replay input")
     index = _index(posts, registry)
+    if check_original is not None:
+        for url, (post, role) in index.items():
+            if role not in ("publisher", "reporter", "context"):
+                continue
+            digest = post.get("original_sha256")
+            if not digest:
+                raise ValueError("verified intake requires a reviewed original digest")
+            original = check_original(url)
+            if digest != original["original_sha256"] or post["observed"] != original["published"]:
+                raise ValueError("original text or publication time changed; review the annotation")
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS reset_intake_mode (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), mode TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reset_post (
             url TEXT PRIMARY KEY, product TEXT NOT NULL, cycle TEXT NOT NULL, metadata TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS reset_post_cycle ON reset_post(product,cycle);
@@ -91,6 +119,16 @@ def replay(db, posts, registry, now):
     gaps = 0
     db.execute("BEGIN IMMEDIATE")
     with db:
+        if now is None:
+            now = int(clock())
+        mode = "offline" if check_original is None else "verified"
+        prior_mode = db.execute("SELECT mode FROM reset_intake_mode WHERE singleton=1").fetchone()
+        if prior_mode is None:
+            # Existing ledgers predate verification of original documents.
+            prior_mode = ("offline",) if db.execute("SELECT 1 FROM reset_post LIMIT 1").fetchone() else (mode,)
+            db.execute("INSERT INTO reset_intake_mode VALUES(1,?)", prior_mode)
+        if prior_mode[0] != mode:
+            raise ValueError("use separate ledgers for offline and source-verified intake")
         affected = set()
         for url, (post, role) in index.items():
             if role not in ("publisher", "reporter", "context"):
@@ -157,14 +195,16 @@ def _resolve(db, product, cycle, index, now):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify-originals", action="store_true", help="recheck the reviewed text and publication time")
     for name in ("db", "posts", "registry"):
         parser.add_argument("--" + name, required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         with closing(sqlite3.connect(args.db)) as db:
-            result = replay(db, _load(args.posts), _load(args.registry), int(time.time()))
-    except (OSError, ValueError, sqlite3.Error):
-        parser.exit(2, "public reset replay failed\n")
+            result = replay(db, _load(args.posts), _load(args.registry),
+                            check_original=reset_sources.inspect if args.verify_originals else None)
+    except (OSError, ValueError, sqlite3.Error, HTTPException) as exc:
+        parser.exit(2, f"public reset replay failed: {exc}\n")
     print(json.dumps(result, ensure_ascii=False))
 
 

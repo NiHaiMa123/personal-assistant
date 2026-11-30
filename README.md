@@ -99,6 +99,16 @@ JetBrains 学生包的三个核对点分别见[许可范围](https://sales.jetbr
 
 `python3 -m assistant_cli.reset_replay --db "$scratch/reset.sqlite" --registry registry.json --posts posts.json` 回放经标注的公开帖子，输出变更预览及上下文缺口数。来源表按产品列出小写账号与角色，例如 `{"codex":{"fixtureofficial":"publisher","fixturereporter":"reporter"}}`。帖子列表包含 `url`、`parent`（根帖填 null）、`product`、`cycle`、`statement`、`summary`、`observed` 和 `expires`。可选 event_type 使用 global_reset 或 banked_credit，同一批次下分别判断。旧输入保留未分类状态。时间为 Unix 秒。产品支持 codex、gemini、antigravity。人工标注的语义支持 context、indirect、announcement、correction、withdrawal。可信采集端负责核对原帖作者、正文和回复链接。回放按产品和批次保留短摘要，补到父帖后再判断回复；发布者确认只表明公开声明。
 
+核对公开来源时，先用以下命令列出待看的链接，再检查原始发布内容。
+
+    python3 -m assistant_cli.reset_sources discover codex
+    python3 -m assistant_cli.reset_sources discover gemini
+    python3 -m assistant_cli.reset_sources inspect 原文链接
+
+Codex 入口只从公开索引提取 Tibo 的 X 原帖链接。它可能漏掉帖子或回复。Gemini 入口读取 Gemini CLI 官方仓库的最新稳定版说明。检查 X 原帖时会向 X 的公开嵌入接口核对作者、链接和可见正文。回复关系仍需打开原讨论核对。发布说明提到了限额也可能只是修复界面或错误提示，请据原文标注语义。
+
+将 `inspect` 输出的 `original_sha256` 和 `published` 分别填入已审阅条目的 `original_sha256` 和 `observed`。核对父帖后填写 `parent`，给预览设置有效期。把 `--verify-originals` 加到上述回放命令，使用单独的 SQLite 库；Gemini 发行说明的发布者键是 `github:google-gemini/gemini-cli`。入库前会再次读取原文，文字或发布时间变动时本批不写入。入库后只留短摘要、指纹及来源元数据。历史公告到期后仍可核对，公开预览不会据此报告个人到账。
+
 日报结果核对可单独运行 `python3 -m deploy.digest_reconcile --db 测试库 YYYY-MM-DD status`。查证提供方结果后，用 `record 原始attempted值 accepted或not_delivered --reference 证据编号` 记录到准确的当次预约。迟到回执和手工结果矛盾时保留双方依据，重启后仍报告冲突。此入口只操作明确指定的数据库。
 
 ### 本人主动分享一次位置

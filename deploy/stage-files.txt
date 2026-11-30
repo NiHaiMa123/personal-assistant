@@ -19,6 +19,7 @@ assistant_cli/queue_recovery.py
 assistant_cli/qq_memory.py
 assistant_cli/release_followup.py
 assistant_cli/reset_replay.py
+assistant_cli/reset_sources.py
 assistant_cli/review_preview.py
 assistant_cli/swe_gate.py
 assistant_cli/tasks.py
@@ -26,6 +27,7 @@ assistant_cli/turn_preview.py
 deploy/check-encrypted-restore.sh
 deploy/check-media-quota.sh
 deploy/check-public-knowledge.sh
+deploy/check-public-resets.sh
 deploy/check-stage.sh
 deploy/digest_reconcile.py
 deploy/dialogue_samples.py

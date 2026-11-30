@@ -51,6 +51,7 @@ assert len(body.encode()) <= 3760
 print("published offer checks passed for all five offers")
 PY
     sh deploy/check-public-knowledge.sh
+    sh deploy/check-public-resets.sh
 fi
 cd "$base"
 test ! -L "$release"
