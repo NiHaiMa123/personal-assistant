@@ -67,10 +67,10 @@ class DevinEvidenceCLI:
             config.write_text(json.dumps(DENY),encoding="utf-8")
             env = {k: os.environ[k] for k in
                    ("HOME","USER","LOGNAME","PATH","LANG","LC_ALL") if k in os.environ}
-            # Keep transient caches, session data and logs out of the account's
-            # read-only home. The signed-in CLI still reads its normal config.
+            # Redirect transient state and caches. The pinned binary looks up
+            # its signed-in catalog through its existing data directory.
             env.update(NO_COLOR="1", TERM="dumb", XDG_STATE_HOME=str(work/"state"),
-                       XDG_CACHE_HOME=str(work/"cache"), XDG_DATA_HOME=str(work/"data"))
+                       XDG_CACHE_HOME=str(work/"cache"))
             def run(args, timeout):
                 done = subprocess.run([str(self.binary),*args],cwd=work,env=env,
                                       stdin=subprocess.DEVNULL,capture_output=True,
