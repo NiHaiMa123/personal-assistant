@@ -27,6 +27,11 @@ sh deploy/check-stage.sh
 if [ "$2" = public ]; then
     /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" run --public
     /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" health
+    /usr/bin/python3 -B -m assistant_cli.knowledge_queue --db "$work/knowledge.sqlite" enqueue \
+        stage-fixture codex-stable-release latest missing_source 1
+    /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$work/knowledge.sqlite" review
+    /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$work/knowledge.sqlite" show | \
+        /usr/bin/python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["tag"] and r["citations"][0]["kind"]=="official"'
 fi
 cd "$base"
 test ! -L "$release"

@@ -79,17 +79,21 @@ def remember(db, *, scope, kind, key, value, source, now, expires=None):
     # Start the write transaction before reading current state.
     db.execute("BEGIN IMMEDIATE")
     with db:
-        old = db.execute("""SELECT * FROM memory WHERE scope=? AND kind=? AND key=?
-                            AND superseded IS NULL""", (scope, kind, key)).fetchone()
-        if old and old["since"] > now:
-            raise ValueError("cannot replace with retroactive write")
-        if old and (old["value"], old["source"], old["expires"]) == (value, source, expires):
-            return old["id"]
-        if old:
-            db.execute("UPDATE memory SET superseded=? WHERE id=?", (now, old["id"]))
-        return db.execute("""INSERT INTO memory(scope,kind,key,value,source,since,expires)
-                            VALUES(?,?,?,?,?,?,?)""",
-                          (scope,kind,key,value,source,now,expires)).lastrowid
+        return write_memory_version(db, scope, kind, key, value, source, now, expires)
+
+
+def write_memory_version(db, scope, kind, key, value, source, now, expires):
+    """Write validated fields inside the caller's transaction."""
+    old = db.execute("""SELECT * FROM memory WHERE scope=? AND kind=? AND key=?
+                        AND superseded IS NULL""", (scope, kind, key)).fetchone()
+    if old and old["since"] > now:
+        raise ValueError("cannot replace with retroactive write")
+    if old and (old["value"], old["source"], old["expires"]) == (value, source, expires):
+        return old["id"]
+    if old:
+        db.execute("UPDATE memory SET superseded=? WHERE id=?", (now, old["id"]))
+    return db.execute("""INSERT INTO memory(scope,kind,key,value,source,since,expires)
+                        VALUES(?,?,?,?,?,?,?)""", (scope,kind,key,value,source,now,expires)).lastrowid
 
 def recall(db, *, scope, query, now, limit=5):
     terms = list(dict.fromkeys(query.casefold().split()))[:8]

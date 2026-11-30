@@ -26,6 +26,10 @@
 
 离线验收覆盖四种情况：查资料期间新更正到达、旧时间戳的消息延迟导入、两条不同消息恰好同一秒、领取后重启。未纳入本轮的更正必须留在下一轮，已处理的证据不能重复领取。纯候选筛选仍可按时间判断新鲜度，但队列不以“复查完成时间”判定证据是否处理。
 
+对于 Codex 稳定版，可在 `turn_preview --lookup-codex-release` 附加 `--knowledge-db PATH --review-id ID --observed EPOCH`。查询失败才入队，同一证据重放须使用原 ID 与观察时间。后台运行 `python3 -m assistant_cli.knowledge_public --db PATH review`，下一次会话可用 `show` 读取带来源及核验时间的结论。空队列不会请求网络，来源故障保留本批待重试，日志不输出提问或画像。部署模板每十五分钟唤醒一次。
+
+本地所有者可使用 `python3 -m assistant_cli.profile review 项目 主题 属性` 查看候选和当前值，再执行 `python3 -m assistant_cli.profile decide 项目 主题 属性 令牌 accept`（或 `reject`）。操作同时核对候选和当前确认版本，通过后原子记录决定，令牌只能消费一次。
+
 #### 在独立测试库中复跑
 
 在仓库根目录运行以下命令，`--db` 指向测试目录下的 SQLite 文件。每次导入提供稳定、全库唯一的证据 ID。同一 ID 和相同元数据可以重放，更正使用新 ID。

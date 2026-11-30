@@ -38,3 +38,12 @@ missing receipt remains unknown. A verified negative ends that reservation;
 the same revision cannot be reserved again. A newer open revision can become
 eligible after review. Repeated or stale results return `{"updated": false}`.
 Neither outcome closes the owner's task.
+
+The VPS system timer was enabled on 2026-11-30. Its first observed natural
+wake at 20:23 Beijing time exited successfully with zero eligible and zero
+unknown. The service runs only the aggregate review, with a dynamic user,
+private networking and its own state directory. A systemd drop-in selects the
+verified release under `/opt/pa-task-review/`. Inspect it with
+`systemctl status pa-task-review.timer` and
+`journalctl -u pa-task-review.service`. To stop future wakes, the operator
+can run `sudo systemctl disable --now pa-task-review.timer`.

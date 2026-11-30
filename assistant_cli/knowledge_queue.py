@@ -83,16 +83,18 @@ def _members(db, job_id):
     """, (job_id,))]
 
 
-def claim(db, *, now):
+def claim(db, *, now, pair=None):
     """Retry an expired batch first, or freeze up to BATCH_SIZE pending IDs."""
     db.execute("BEGIN IMMEDIATE")
     with db:
         if db.execute("SELECT 1 FROM recovery_guard").fetchone():
             return None
+        pair_filter = "" if pair is None else " AND topic=? AND version=?"
+        args = () if pair is None else pair
         retry = db.execute("""
             SELECT id, topic, version FROM knowledge_job
-            WHERE completed IS NULL AND lease_until<=? ORDER BY lease_until, id LIMIT 1
-        """, (now,)).fetchone()
+            WHERE completed IS NULL AND lease_until<=?""" + pair_filter +
+            " ORDER BY lease_until, id LIMIT 1", (now, *args)).fetchone()
         token = uuid4().hex
         deadline = now + LEASE_SECONDS
         if retry is not None:
@@ -100,17 +102,17 @@ def claim(db, *, now):
             db.execute("UPDATE knowledge_job SET token=?, lease_until=? WHERE id=?",
                        (token, deadline, job_id))
         else:
-            pair = db.execute("""
+            selected = db.execute("""
                 SELECT e.topic, e.version FROM knowledge_evidence e
                 WHERE e.job_id IS NULL AND e.observed<=? AND NOT EXISTS (
                     SELECT 1 FROM knowledge_job j WHERE j.topic=e.topic
                     AND j.version=e.version AND j.completed IS NULL
-                )
+                )""" + pair_filter + """
                 ORDER BY e.priority, e.observed DESC, e.topic, e.version, e.evidence_id LIMIT 1
-            """, (now,)).fetchone()
-            if pair is None:
+            """, (now, *args)).fetchone()
+            if selected is None:
                 return None
-            topic, version = pair
+            topic, version = selected
             job_id = db.execute("""
                 INSERT INTO knowledge_job(topic, version, token, lease_until) VALUES (?, ?, ?, ?)
             """, (topic, version, token, deadline)).lastrowid

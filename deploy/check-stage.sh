@@ -5,7 +5,8 @@ umask 077
 src=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$src"
 systemd-analyze verify deploy/systemd/pa-task-review.service deploy/systemd/pa-task-review.timer \
-    deploy/systemd/pa-public-brief.service deploy/systemd/pa-public-brief.timer
+    deploy/systemd/pa-public-brief.service deploy/systemd/pa-public-brief.timer \
+    deploy/systemd/pa-knowledge-review.service deploy/systemd/pa-knowledge-review.timer
 work=$(mktemp -d /tmp/pa-drill.XXXXXXXX)
 unit=pa-drill-${work##*.}
 timer_created=no

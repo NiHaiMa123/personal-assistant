@@ -6,6 +6,7 @@ assistant_cli/context.py
 assistant_cli/devin_canary.py
 assistant_cli/dialogue_policy.py
 assistant_cli/knowledge_queue.py
+assistant_cli/knowledge_public.py
 assistant_cli/knowledge_replay.py
 assistant_cli/knowledge_review.py
 assistant_cli/profile.py
@@ -23,6 +24,8 @@ deploy/qq_digest.py
 deploy/stage-files.txt
 deploy/stage_release.py
 deploy/systemd/pa-public-brief.service
+deploy/systemd/pa-knowledge-review.service
+deploy/systemd/pa-knowledge-review.timer
 deploy/systemd/pa-public-brief.timer
 deploy/systemd/pa-qq-digest-send.service
 deploy/systemd/pa-qq-publish.service.d/daily-send.conf
@@ -42,9 +45,11 @@ tests/test_core.py
 tests/test_devin_canary.py
 tests/test_dialogue_policy.py
 tests/test_knowledge_queue.py
+tests/test_knowledge_public.py
 tests/test_knowledge_replay.py
 tests/test_knowledge_review.py
 tests/test_public_brief.py
+tests/test_profile_review.py
 tests/test_qq_digest.py
 tests/test_qq_memory.py
 tests/test_reset_replay.py
