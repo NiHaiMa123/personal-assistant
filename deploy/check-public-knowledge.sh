@@ -29,7 +29,7 @@ systemd-run --user --quiet --collect --unit="$unit" --on-active=1s --on-unit-ina
     --timer-property=AccuracySec=100ms --working-directory="$PWD" --property=NoNewPrivileges=yes \
     --property="StandardOutput=append:$work/wakes" --property=TimeoutStartSec=45s --service-type=oneshot \
     /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$work" XDG_STATE_HOME="$work" \
-    /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$db" review-all
+    /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$db" --max-age-seconds 86400 review-all
 tries=0
 until [ -f "$work/wakes" ] && [ "$(wc -l < "$work/wakes")" -ge 4 ]; do
     tries=$((tries + 1))
@@ -83,7 +83,16 @@ for update in updates:
         "fixture", "release-watch", update["product"], "--knowledge-db", str(db), "seen", update["token"]])
     assert json.loads(ack)["status"] == "seen"
 assert "release_followups" not in next_session()
-print("knowledge timer passed: two checks, idle next wake, scoped previews acknowledged across sessions")
+worker = [sys.executable, "-B", "-m", "assistant_cli.knowledge_public", "--db", str(db), "--product", "codex"]
+# Two accelerated timer wakes have already elapsed since the original check.
+refresh = json.loads(subprocess.check_output([*worker, "--max-age-seconds", "1", "review"]))
+assert refresh["status"] == "confirmed"
+assert json.loads(subprocess.check_output([*worker, "--max-age-seconds", "86400", "review"]))["status"] == "idle"
+with sqlite3.connect(db) as conn:
+    assert conn.execute("""SELECT e.topic, c.tag FROM knowledge_evidence e JOIN public_release_check c
+        ON e.job_id=c.job_id WHERE e.signal='verification_due'""").fetchall() == [
+            ("codex-stable-release", json.loads(subprocess.check_output([*worker, "show"]))["tag"])]
+print("knowledge timer passed: initial checks, idle wake, scoped acknowledgements and one due release refresh")
 PY
 intake revoke "$grant"
 intake show "$grant" private-ref-codex | /usr/bin/python3 -c 'import json,sys; assert json.load(sys.stdin) is None'

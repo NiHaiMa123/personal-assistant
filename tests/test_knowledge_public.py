@@ -1,5 +1,8 @@
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import sqlite3
+from threading import Barrier
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
@@ -55,6 +58,66 @@ class PublicReviewTests(TestCase):
         self.assertEqual(public.latest(self.db)["tag"], "v1")
         self.assertEqual(self.run_worker(lookup)["status"], "idle")
         lookup.assert_called_once_with()
+
+    def test_periodic_recheck_only_when_previously_verified_product_reaches_deadline(self):
+        lookup = Mock(return_value=self.row("v2"))
+        def periodic(product="codex"):
+            return public.run_one(self.db, fetch=lookup, product=product, clock=lambda: self.now, max_age=20)
+        self.assertEqual(periodic()["status"], "idle")
+        self.check("original", "v1")
+        self.now += 19
+        self.assertEqual(periodic()["status"], "idle")
+        self.now += 1
+        self.assertEqual(periodic("gemini-cli")["status"], "idle")
+        self.assertEqual(self.run_worker(lookup)["status"], "idle")
+        lookup.assert_not_called()
+        self.assertTrue(periodic()["change_preview"])
+        self.assertEqual(public.latest(self.db)["checked_at"], self.now)
+        self.assertEqual(periodic()["status"], "idle")
+        self.db.close()
+        self.db = self.open()
+        self.now += 2000
+        self.assertFalse(periodic()["change_preview"])
+        self.assertEqual(periodic()["status"], "idle")
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM knowledge_evidence WHERE signal='verification_due'")
+                         .fetchone()[0], 2)
+
+    def test_due_refresh_shares_real_work_and_failed_lease_without_extending_freshness(self):
+        self.check("baseline", "v1")
+        self.now += 40
+        self.put("correction", signal="correction")
+        def periodic(fetch):
+            return public.run_one(self.db, fetch=fetch, clock=lambda: self.now, max_age=10)
+        self.assertEqual(periodic(Mock(side_effect=TimeoutError))["status"], "retry_pending")
+        self.assertEqual(public.latest(self.db)["checked_at"], 100)
+        self.assertEqual(periodic(Mock(side_effect=AssertionError))["status"], "idle")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM knowledge_evidence").fetchone()[0], 2)
+        self.now += queue.LEASE_SECONDS
+        self.assertTrue(periodic(lambda: self.row("v2"))["change_preview"])
+        with self.db:
+            self.db.execute("INSERT INTO recovery_guard VALUES(1,5,6,?)", ("a"*40,))
+        self.now += 40
+        self.assertEqual(periodic(Mock(side_effect=AssertionError))["status"], "recovery_hold")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM knowledge_evidence").fetchone()[0], 2)
+
+    def test_concurrent_wakes_seed_one_persistent_refresh_before_claim(self):
+        self.check("baseline", "v1")
+        self.now += 30
+        barrier = Barrier(2)
+        def seed():
+            with closing(sqlite3.connect(self.path, timeout=5)) as db:
+                barrier.wait(timeout=5)
+                return public.enqueue_due(db, "codex", self.now, 30)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            jobs = [workers.submit(seed) for _ in range(2)]
+            self.assertEqual(sorted(job.result(timeout=10) for job in jobs), [False, True])
+        self.db.close()
+        self.db = self.open()
+        self.assertFalse(public.enqueue_due(self.db, "codex", self.now, 30))
+        result = self.run_worker(lambda: self.row("v1"))
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(self.run_worker(Mock(side_effect=AssertionError))["status"], "idle")
 
     def test_expired_other_job_not_claimed_and_transient_failure_recovers(self):
         self.put("other", ("unrelated", "1"), "correction")

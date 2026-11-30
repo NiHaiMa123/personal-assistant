@@ -8,9 +8,11 @@ import json
 from pathlib import Path
 import sqlite3
 import time
+from uuid import uuid4
 
 from . import knowledge_replay
 from .backup import on_recovery_hold
+from .knowledge_review import SIGNAL_PRIORITY
 from .public_brief import RELEASE_SOURCES, fetch_release, release_evidence
 
 
@@ -18,7 +20,36 @@ RELEASE_PAIR = ("codex-stable-release", "latest")
 RELEASE_PAIRS = {"codex": RELEASE_PAIR, "gemini-cli": ("gemini-cli-stable-release", "latest")}
 
 
-def run_one(db, *, fetch=None, clock=time.time, product="codex"):
+def enqueue_due(db, product, now, max_age):
+    """Seed at most one age-based check, only for a previously verified upstream."""
+    if type(max_age) is not int or max_age < 1:
+        raise ValueError("maximum age must be a positive number of seconds")
+    pair = RELEASE_PAIRS[product]
+    db.execute("BEGIN IMMEDIATE")
+    with db:
+        if on_recovery_hold(db):
+            return False
+        last = db.execute("""SELECT j.completed FROM knowledge_job j
+            JOIN public_release_check c ON c.job_id=j.id WHERE j.topic=? AND j.version=?
+            ORDER BY j.id DESC LIMIT 1""", pair).fetchone()
+        if not last or now - last[0] < max_age:
+            return False
+        # A running lookup, a retryable lease or an eligible normal question
+        # already covers this product. Leave its evidence membership intact.
+        work = db.execute("""SELECT 1 FROM knowledge_job WHERE topic=? AND version=? AND completed IS NULL
+            UNION ALL SELECT 1 FROM knowledge_evidence WHERE topic=? AND version=?
+            AND job_id IS NULL AND observed<=? LIMIT 1""", (*pair, *pair, now)).fetchone()
+        if work:
+            return False
+        db.execute("""INSERT INTO knowledge_evidence(evidence_id,topic,version,signal,priority,observed)
+            VALUES(?,?,?,'verification_due',?,?)""",
+            ("refresh-"+uuid4().hex, *pair, max(SIGNAL_PRIORITY.values())+1, last[0]+max_age))
+        return True
+
+
+def run_one(db, *, fetch=None, clock=time.time, product="codex", max_age=None):
+    if max_age is not None:
+        enqueue_due(db, product, int(clock()), max_age)
     def lookup(topic, version):
         row = fetch_release(product) if fetch is None else fetch()
         tag, url, published = release_evidence(row, datetime.fromtimestamp(clock(), timezone.utc), product)
@@ -58,8 +89,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--product", choices=RELEASE_SOURCES, default="codex")
+    parser.add_argument("--max-age-seconds", type=int, help="also recheck previously verified releases of this age")
     parser.add_argument("command", choices=("review", "review-all", "show"))
     args = parser.parse_args(argv)
+    if args.max_age_seconds is not None and (args.max_age_seconds < 1 or args.command == "show"):
+        parser.error("--max-age-seconds needs a positive interval and a review command")
     with closing(sqlite3.connect(args.db, timeout=10)) as db:
         knowledge_replay.init(db)
         if args.command == "show":
@@ -68,7 +102,7 @@ def main(argv=None):
         products = RELEASE_SOURCES if args.command == "review-all" else (args.product,)
         failed = False
         for product in products:
-            result = run_one(db, product=product)
+            result = run_one(db, product=product, max_age=args.max_age_seconds)
             failed |= result["status"] in ("lost_claim", "retry_pending")
             print(json.dumps({"product": product, "status": result["status"],
                               "change_preview": result.get("change_preview", False)}))
