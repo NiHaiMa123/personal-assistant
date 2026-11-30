@@ -165,7 +165,9 @@ def main(argv=None):
         add.add_argument(name)
     add.add_argument("signal", choices=SIGNAL_PRIORITY)
     add.add_argument("observed", type=int)
-    commands.add_parser("claim")
+    claim_command = commands.add_parser("claim")
+    claim_command.add_argument("--pair", nargs=2, metavar=("TOPIC", "VERSION"),
+                               help="claim only the requested topic and version")
     ack = commands.add_parser("complete")
     ack.add_argument("token")
     ack.add_argument("evidence_ids", nargs="+")
@@ -179,7 +181,7 @@ def main(argv=None):
             except ValueError as exc:
                 parser.error(str(exc))
         elif command == "claim":
-            result = claim(db)
+            result = claim(db, pair=args["pair"])
         else:
             result = {"completed": complete(db, **args)}
     print(json.dumps(result, ensure_ascii=False))

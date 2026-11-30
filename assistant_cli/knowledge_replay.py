@@ -97,13 +97,21 @@ def review_once(db, lookup, *, clock=time.time, pair=None, resolve_checked=None)
     if ticket is None:
         return {"status": "recovery_hold" if on_recovery_hold(db) else "idle"}
     topic, version = ticket["topic"], ticket["version"]
-    sources = _validated_rows(list(lookup(topic, version)))
+    return finish_review(db, ticket, lookup(topic, version), clock=clock, resolve_checked=resolve_checked)
+
+
+def finish_review(db, ticket, rows, *, clock=time.time, resolve_checked=None):
+    """Resolve only the exact, still-leased batch supplied by the caller."""
+    topic, version = ticket["topic"], ticket["version"]
+    sources = _validated_rows(list(rows))
     db.execute("BEGIN IMMEDIATE")
     with db:
         now = int(clock())
         job = queue._finish_job(db, ticket["token"], ticket["evidence_ids"], now)
         if job is None:
             return {"status": "lost_claim"}
+        if tuple(job[1:]) != (topic, version):
+            raise ValueError("claim belongs to a different topic or version")
         for row in sources:
             if (row["topic"], row["version"]) != (topic, version):
                 raise ValueError("source belongs to a different topic or version")

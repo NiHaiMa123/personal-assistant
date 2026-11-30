@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,11 @@ cleanup() { rm -rf -- "$stage" "$work"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 cd "$stage"
-tar -xzf -
+if [ "$4" = caption-handoff ]; then
+    head -c "$7" | tar -xzf -
+else
+    tar -xzf -
+fi
 case "$4" in
     brief-highlight)
         test "$(id -u "$5")" != 0
@@ -39,20 +44,15 @@ case "$4" in
             USER="$5" LOGNAME="$5" /usr/bin/python3 -B -m deploy.brief_highlight_oneshot "$6"
         printf 'VPS public brief oneshot passed for %s\n' "$1"
         exit 0 ;;
-    media-captions|media-ocr)
+    media-captions)
         if ! command -v ffmpeg >/dev/null; then
             /usr/bin/python3 -B deploy/fixture_ffmpeg.py "$work/ffmpeg"
             export PA_FFMPEG="$work/ffmpeg"
         fi
-        if [ "$4" = media-ocr ]; then
-            sh deploy/fixture_ocr.sh "$work/ocr-stage"
-            export PA_OCR_USR="$work/ocr-stage/runtime/usr"
-            sh deploy/run-media-sandbox.sh ocr-fixture
-        else
-            sh deploy/run-media-sandbox.sh fixture
-        fi
+        sh deploy/run-media-sandbox.sh fixture
         printf 'VPS media captions oneshot passed for %s\n' "$1"
         exit 0 ;;
+    caption-handoff) drill=deploy.caption_handoff_oneshot ;;
     qq-dialogue) drill=deploy.qq_dialogue_oneshot ;;
     profile-dialogue) drill=deploy.profile_dialogue_oneshot ;;
     reset-thread) drill=deploy.reset_thread_oneshot ;;
@@ -139,7 +139,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "media-captions", "media-ocr"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "backup-archive", "task-intake", "plan-terms", "phone-location", "media-captions", "caption-handoff"), help="run just one transient service from the committed bundle")
     parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")
     parser.add_argument("--model-binary", help="absolute VPS Devin CLI path for the public highlight")
     args = parser.parse_args(argv)
@@ -161,7 +161,11 @@ def main(argv=None):
     remote = shlex.join(["sh", "-c", REMOTE, "stage", revision,
                          "public" if args.verify_public else "fixture",
                          "quota" if args.verify_media_quota else "skip", args.oneshot or "full",
-                         args.model_user or "", args.model_binary or ""])
+                         args.model_user or "", args.model_binary or "", str(len(archive))])
+    if args.oneshot == "caption-handoff":
+        sys.path.insert(0, str(ROOT))
+        from deploy.caption_handoff_oneshot import send_fixture
+        return send_fixture([*ssh, args.target, remote], archive)
     return subprocess.run([*ssh, args.target, remote], input=archive).returncode
 
 

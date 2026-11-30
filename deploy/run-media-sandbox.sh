@@ -29,7 +29,7 @@ case "$mode" in
         cp -- "$here/media_quota_probe.py" "$root/probe.py"
         chmod 0444 "$root/probe.py"
         set -- /probe.py ;;
-    captions|fixture|ocr-fixture)
+    captions|fixture)
         decoder=${PA_FFMPEG:-$(command -v ffmpeg || :)}
         if [ ! -f "$decoder" ] || [ ! -x "$decoder" ]; then
             echo 'A local Linux FFmpeg executable is required.' >&2
@@ -40,16 +40,10 @@ case "$mode" in
         cp -- "$here/../assistant_cli/media_captions.py" "$root/media_captions.py"
         chmod 0444 "$root/media_captions.py"
         set -- /media_captions.py --worker
-        if [ "$mode" = fixture ] || [ "$mode" = ocr-fixture ]; then
+        if [ "$mode" = fixture ]; then
             cp -- "$here/media_captions_oneshot.py" "$root/fixture.py"
             chmod 0444 "$root/fixture.py"
             set -- /fixture.py
-            if [ "$mode" = ocr-fixture ]; then
-                test -x "$PA_OCR_USR/bin/tesseract"
-                cp -R -- "$PA_OCR_USR" "$root/ocr"
-                chmod -R a+rX "$root/ocr"
-                set -- /fixture.py --ocr
-            fi
         fi ;;
     *) exit 2 ;;
 esac

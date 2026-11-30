@@ -4,6 +4,7 @@ assistant_cli/__main__.py
 assistant_cli/backup.py
 assistant_cli/backup_archive.py
 assistant_cli/caption_review.py
+assistant_cli/caption_handoff.py
 assistant_cli/context.py
 assistant_cli/conversation_evidence.py
 assistant_cli/devin_canary.py
@@ -35,8 +36,8 @@ deploy/brief_highlight_oneshot.py
 deploy/backup_archive_oneshot.py
 deploy/check-media-quota.sh
 deploy/fixture_ffmpeg.py
-deploy/fixture_ocr.sh
 deploy/media_captions_oneshot.py
+deploy/caption_handoff_oneshot.py
 deploy/media_quota_probe.py
 deploy/run-media-sandbox.sh
 deploy/check-public-knowledge.sh
