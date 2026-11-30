@@ -1,6 +1,7 @@
 """Collect public release metadata and publish a dated digest in an explicit staging directory."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -32,6 +33,7 @@ class Offer:
     checked: date
     ends: date | None = None
     source_status: str = "manual"
+    review_urls: tuple[str, ...] = ()
 
     def status(self, today):
         if self.checked > today or (self.ends is not None and self.ends < today):
@@ -44,54 +46,113 @@ class Offer:
 # Dates record manual review of the linked offer. Fetching unrelated release
 # metadata must never renew a plan's verification or establish personal eligibility.
 COPILOT_PLANS = "https://docs.github.com/en/copilot/get-started/plans"
+GOOGLE_BENEFITS = "https://developers.google.com/profile/help/benefits?hl=en"
+GEMINI_PRICING = "https://aistudio.google.com/docs/pricing"
+JETBRAINS_PACK = "https://www.jetbrains.com/academy/student-pack/"
 COPILOT_FREE = Offer("每月最多 2,000 次代码补全", "GitHub Copilot Free", "个人所在地区待核对",
                      "适用于未通过组织或企业获得 Copilot 的个人开发者", COPILOT_PLANS, date(2026, 11, 30))
 OFFERS = (
     Offer("部分 Gemini 模型有免费调用额度", "Gemini Developer API 免费层", "Google 列出的可用地区",
-          "仅限支持免费层的型号，受用量限制", "https://aistudio.google.com/docs/pricing",
+          "仅限支持免费层的型号，受用量限制", GEMINI_PRICING,
           date(2026, 11, 30)),
     Offer("每月 10 美元 Google Cloud credits", "Google AI Pro", "个人所在地区待核对",
           "须领取开发者权益，按首次激活的日期逐月发放，每笔额度自发放起一年到期",
-          "https://developers.google.com/profile/help/benefits?hl=en", date(2026, 11, 30)),
+          GOOGLE_BENEFITS, date(2026, 11, 30)),
     Offer("学生可免费使用专业 IDE", "JetBrains Student Pack", "个人所在地区待核对",
-          "须通过学生身份验证，每年续期，仅供非商业教育用途；AI Pro 为限时试用",
-          "https://www.jetbrains.com/academy/student-pack/", date(2026, 11, 30)),
+          "认证院校的一年及以上全日制课程学生可申请，仅供非商业教育用途；仍在读可逐年续期，套餐仅含 IDE 和 .NET 工具",
+          JETBRAINS_PACK, date(2026, 11, 30)),
     COPILOT_FREE,
     Offer("每百万输入 token 2 美元、输出 token 10 美元", "Gemini 4 Carbon Standard 付费 API",
           "Gemini API 可用地区，美元计价", "12 月 1 日起分别为 4 和 20 美元，切换时区以提供方为准",
-          "https://aistudio.google.com/docs/pricing#gemini-4-carbon", date(2026, 11, 30), date(2026, 11, 30)),
+          GEMINI_PRICING + "#gemini-4-carbon", date(2026, 11, 30), date(2026, 11, 30)),
 )
 
 # SHA-256 of the complete English Markdown returned by the official documentation API.
 COPILOT_TERMS_DIGEST = "bcef5c701a31a399ba8aba21baaca7fb66eb209705fb7c6e703bce65881f9063"
+GOOGLE_BENEFITS_DIGEST = "25b41af88eb966d26d50014cedd2f9c054b7bda0dbe7f4032784f74ac6b6d567"
+GEMINI_PRICING_DIGEST = "25c38f04bee177640f35fa4dc8b88bdd5c140574bd500fd91110d18b476160db"
+JETBRAINS_ARTICLES = {
+    207241195: "784b9f0408a7e5b962e87ba73bfdde9d616de1c583e10810a56ace888de49457",
+    11564534574994: "59674ba3bb52bd2cb5b29b9d850cd4a5dcce2c69ea9d973b15205c02987d28fb",
+    11557849416594: "5d48e686ce2243e82a81d26d63d64093ec29dce1beec7b43e6d61743c66d1469",
+}
 
 
-def copilot_digest():
-    connection = http.client.HTTPSConnection("docs.github.com", timeout=8)
+def read_terms(host, path, media_type):
+    connection = http.client.HTTPSConnection(host, timeout=8)
     try:
-        connection.request("GET", "/api/article/body?pathname=/en/copilot/get-started/plans",
-                           headers={"Accept": "text/markdown", "User-Agent": "pa-public-offer-review"})
+        connection.request("GET", path,
+                           headers={"Accept": media_type, "User-Agent": "pa-public-offer-review"})
         response = connection.getresponse()
-        if response.status != 200 or response.headers.get_content_type() != "text/markdown":
-            raise ValueError("Copilot terms unavailable")
+        if response.status != 200 or response.headers.get_content_type() != media_type:
+            raise ValueError("unexpected terms response")
         raw = response.read(512 * 1024 + 1)
         if not 0 < len(raw) <= 512 * 1024:
             raise ValueError("unexpected documentation size")
-        return hashlib.sha256(raw).hexdigest()
+        return raw
     finally:
         connection.close()
 
 
-def copilot_terms(today, check=copilot_digest):
+def markdown_digest(host, path):
+    return hashlib.sha256(read_terms(host, path, "text/markdown")).hexdigest()
+
+
+def jetbrains_digest(article_id):
+    raw = read_terms("sales.jetbrains.com", f"/api/v2/help_center/en-gb/articles/{article_id}.json", "application/json")
+    data = json.loads(raw)
+    article = data.get("article") if isinstance(data, dict) else None
+    if (not isinstance(article, dict) or article.get("id") != article_id or article.get("draft") is not False
+            or article.get("locale") != "en-gb" or not isinstance(article.get("title"), str)
+            or not isinstance(article.get("body"), str)):
+        raise ValueError("expected the published English licensing article")
+    return hashlib.sha256((article["title"] + "\n" + article["body"]).encode()).hexdigest()
+
+
+def copilot_digest():
+    return markdown_digest("docs.github.com", "/api/article/body?pathname=/en/copilot/get-started/plans")
+
+
+def terms_status(expected, check, *args):
     try:
-        status = "matched" if check() == COPILOT_TERMS_DIGEST else "changed"
+        return "matched" if check(*args) == expected else "changed"
     except (ValueError, OSError, http.client.HTTPException):
-        status = "unavailable"
-    return replace(COPILOT_FREE, checked=today if status == "matched" else COPILOT_FREE.checked, source_status=status)
+        return "unavailable"
 
 
-def public_offers(today, check=copilot_digest):
-    return tuple(copilot_terms(today, check) if o == COPILOT_FREE else o for o in OFFERS)
+def checked_offer(offer, today, status):
+    return replace(offer, checked=today if status == "matched" else offer.checked, source_status=status)
+
+
+def copilot_terms(today, check=copilot_digest):
+    return checked_offer(COPILOT_FREE, today, terms_status(COPILOT_TERMS_DIGEST, check))
+
+
+def public_offers(today, check=copilot_digest, *, read_document=markdown_digest, read_article=jetbrains_digest):
+    # The two Gemini offers cite different parts of the same pricing document.
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        documents = {COPILOT_PLANS: pool.submit(terms_status, COPILOT_TERMS_DIGEST, check),
+                     GOOGLE_BENEFITS: pool.submit(terms_status, GOOGLE_BENEFITS_DIGEST, read_document,
+                                                  "developers.google.com", "/profile/help/benefits?hl=en"),
+                     GEMINI_PRICING: pool.submit(terms_status, GEMINI_PRICING_DIGEST, read_document,
+                                                 "aistudio.google.com", "/docs/pricing")}
+        articles = {key: pool.submit(terms_status, expected, read_article, key)
+                    for key, expected in JETBRAINS_ARTICLES.items()}
+    checks = {url: task.result() for url, task in documents.items()}
+    article_checks = {key: task.result() for key, task in articles.items()}
+    failed_articles = tuple(f"https://sales.jetbrains.com/hc/en-gb/articles/{key}"
+                            for key, status in article_checks.items() if status != "matched")
+    checks[JETBRAINS_PACK] = ("changed" if "changed" in article_checks.values() else
+                              "unavailable" if failed_articles else "matched")
+    offers = []
+    for offer in OFFERS:
+        status = checks.get(offer.url.partition("#")[0])
+        if status:
+            offer = checked_offer(offer, today, status)
+        if offer.url == JETBRAINS_PACK and failed_articles:
+            offer = replace(offer, review_urls=failed_articles)
+        offers.append(offer)
+    return tuple(offers)
 
 
 def fetch_release(product="codex"):
@@ -148,7 +209,7 @@ def render(now, release, offers=OFFERS):
             continue
         if status in ("changed", "unavailable"):
             reason = "官方套餐文档已有变动" if status == "changed" else "本次未能读取官方套餐文档"
-            lines.extend([f"{offer.plan}：{reason}，额度待重新核验。", offer.url])
+            lines.extend([f"{offer.plan}：{reason}，权益待重新核验。", offer.url, *offer.review_urls])
             continue
         label = "已核对官方条款" if status == "current" else "待重新核验"
         lines.extend([f"{offer.benefit}（{label}，核对日 {offer.checked}）",
@@ -267,7 +328,9 @@ def main(argv=None):
         return 1
     report = {"operation": args.action, "status": quality}
     if args.action in ("collect", "run"):
-        report["offers_to_review"] = [{"plan": o.plan, "reason": o.status(now.date()), "source": o.url}
+        report["report_date"] = now.date().isoformat()
+        report["offers_to_review"] = [{"plan": o.plan, "reason": o.status(now.date()), "source": o.url,
+                                       "documents": o.review_urls or (o.url,)}
                                       for o in offers if o.status(now.date()) in ("changed", "unavailable", "stale")]
         if args.public:
             report["offer_source_checks"] = [{"source": o.url, "status": o.source_status}

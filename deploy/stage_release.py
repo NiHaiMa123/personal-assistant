@@ -31,17 +31,24 @@ if [ "$2" = public ]; then
     /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" health
     /usr/bin/python3 -B - "$work" <<'PY'
 import json, sys
+from datetime import date
 from pathlib import Path
-from assistant_cli.public_brief import COPILOT_PLANS, OFFERS
+from assistant_cli.public_brief import OFFERS
 state = Path(sys.argv[1])
 body = (state / "latest.md").read_text()
 report = json.loads((state / "run.json").read_bytes())
-offer, = [o for o in OFFERS if o.url == COPILOT_PLANS]
-check, = [r for r in report["offer_source_checks"] if r["source"] == COPILOT_PLANS]
-assert check["status"] in ("matched", "changed", "unavailable")
-assert offer.url in body and (offer.benefit in body) == (check["status"] == "matched")
+today = date.fromisoformat(report["report_date"])
+checks = {r["source"]: r["status"] for r in report["offer_source_checks"]}
+assert set(checks) == {o.url for o in OFFERS}
+for o in OFFERS:
+    status = checks[o.url]
+    visible = o.ends is None or today <= o.ends
+    assert status in ("matched", "changed", "unavailable")
+    assert (o.url in body.splitlines()) == visible
+    assert (o.benefit in body) == (visible and status == "matched")
+    assert (o.url in {r["source"] for r in report["offers_to_review"]}) == (visible and status != "matched")
 assert len(body.encode()) <= 3760
-print("published offer document check:", check["status"])
+print("published offer checks passed for all five offers")
 PY
     sh deploy/check-public-knowledge.sh
 fi

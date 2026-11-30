@@ -91,7 +91,7 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 
 离线复跑可将 `--public` 换为 `--release-file fixture.json`，文件使用 GitHub 稳定版发布响应的 `tag_name`、`html_url`、`draft`、`prerelease` 和 `published_at` 字段。独立入口还有 `collect` 和 `publish`。发布来源失败时返回 2；同日已有的成功版本核验会保留。
 
-公开采集还会读取 GitHub 官方英文套餐文档。只有整份文档的 SHA-256 与人工核对的版本完全匹配，才更新 Copilot Free 的核对日。内容变化或抓取失败时，日报保留官方链接、隐藏旧额度，并在命令输出的 `offers_to_review` 中列出原因。更新指纹前须重新核对额度和适用对象。其他来源的核对日期独立计算，超过七天列为待复查。明确截止的条目按北京时间报告日期筛选，具体计费切换时间以提供方为准。
+公开采集核对 GitHub Copilot 套餐、Google 开发者权益和 Gemini API 定价三份英文文档，并读取 JetBrains 官方 FAQ 中的学生资格、可用产品与续期条件。只有全部相关文档的 SHA-256 与人工复核的版本相符，才更新条目的核对日。Gemini 免费层和 Carbon 限时价共用同一次定价表读取。文档变化或读取失败时，日报撤下该来源的旧金额和条件，保留链接，并在 `offers_to_review` 中列出需复查的文档。报告日期采用北京时间，已截止的优惠从报告中移除。
 
 条款依据见 [GitHub Copilot 套餐](https://docs.github.com/en/copilot/get-started/plans)、[Gemini API 定价](https://aistudio.google.com/docs/pricing)、[Gemini API 可用地区](https://aistudio.google.com/docs/available-regions)、[Google 开发者权益说明](https://developers.google.com/profile/help/benefits?hl=en)和 [JetBrains 学生权益](https://www.jetbrains.com/academy/student-pack/)。
 
