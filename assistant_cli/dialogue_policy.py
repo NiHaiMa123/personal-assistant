@@ -55,6 +55,12 @@ def read_question(query):
 def historical_time(query, local_now):
     """Read a single explicitly named local date and time; a bare day stays ambiguous."""
     text = unicodedata.normalize("NFKC", query)
+    if re.search(r"(?:UTC|GMT|[PE][SD]T|AES[TD]|AEDT|JST|CEST|CET)\b|(?<=\d)Z\b|[+-]\d{2}:?\d{2}\b"
+                 r"|(?:纽约|伦敦|美东|美西|悉尼)时间",
+                 text, re.ASCII | re.IGNORECASE):
+        # The supported unqualified clock is Beijing time. Do not silently
+        # reinterpret a named foreign clock or offset as local time.
+        return None
     day = r"昨天|前天|\d{4}-\d{1,2}-\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日"
     if len(re.findall(day, text)) != 1:
         return None

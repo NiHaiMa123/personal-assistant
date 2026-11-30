@@ -105,7 +105,7 @@ class DialogueTurnTests(unittest.TestCase):
                 self.assertEqual([r["id"] for r in result["answer"]["citations"]], ids)
                 self.assertIn("虚构备注", answer_text(result))
         for query in ("昨天记的集合时间？", "昨天14:00和15:00的集合时间？", "2026-11-31 14:00 集合时间？",
-                      "2026-12-30 14:00 集合时间？"):
+                      "2026-12-30 14:00 集合时间？", "昨天 14:00 UTC 的集合时间？"):
             result = self.turn(intent=None, query=query, now=stamp(30, 9))
             self.assertFalse(result["answer"]["citations"])
             self.assertNotIn("memory", result)

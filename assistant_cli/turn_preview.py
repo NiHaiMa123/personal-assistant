@@ -81,7 +81,7 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
             point = None
         if as_of is None or as_of > now:
             message = ("那个时间点还没到。" if as_of is not None else
-                       "你要查哪个时间点的记录？可以写“昨天 14:00”或给出具体日期和时间。")
+                       "你要查北京时间几点的记录？可以写“昨天 14:00”或给出具体日期和时间。")
             return {"plan": plan, "answer": {"text": message, "citations": []}}
     result = {
         "plan": plan,
