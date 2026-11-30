@@ -36,3 +36,33 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 ## 开发进度
 
 [需求清单与实际验收进度](docs/progress.md)（开发分支）。
+
+## VPS 隔离验收
+
+在有用户级 systemd 管理器的 Linux 测试账号下，进入该版本的源码目录运行：
+
+    sh deploy/check-stage.sh
+
+脚本校验服务和定时器模板，在临时 HOME 和状态目录中跑全套测试，再用临时定时器连续唤醒待办复查程序。它核对新生成的预览、未决预约和过期任务，退出时清理自己的定时器和数据。仓库里的系统级模板面向单独的 `pa-task-review` 身份，约定代码目录为 `/opt/personal-assistant/cli`，状态目录为 `/var/lib/pa-task-review`。测试演练使用加速间隔，生产安装和持久启用是单独操作。
+
+### 对话和知识的离线入口
+
+以下命令使用虚构数据。在 Linux 上先运行 `export XDG_STATE_HOME="$(mktemp -d)"` 可将示例与已有状态隔开。
+
+    python3 -m assistant_cli.profile record demo 星图 preference confirmed 简体中文 --source synthetic-owner
+    python3 -m assistant_cli.turn_preview demo 星图 '星图更新了吗？' --intent factual
+
+对话预览返回搜索决策、项目事实和限长画像，可用 `--asks-no-search` 关闭本轮搜索决策。画像独立保存在 `profile.sqlite3`。用 `profile show demo 星图` 查看当前确认项，用 `profile forget demo 星图 preference confirmed` 删除该项各版本。现有 CLI 备份只覆盖主库，画像库和独立知识队列另行管理。
+
+知识队列的领取和恢复见[队列示例](docs/dialogue-knowledge.md#在独立测试库中复跑)。验收来源核对时，可向测试库入队一条 `fixture-game / v1` 证据，直接运行以下命令，由回放程序负责领取。
+
+    python3 -m assistant_cli.knowledge_queue --db "$XDG_STATE_HOME/queue.sqlite" enqueue e1 fixture-game v1 missing_source 100
+    python3 -m assistant_cli.knowledge_replay --db "$XDG_STATE_HOME/queue.sqlite" --catalog catalog.json
+
+`catalog.json` 使用操作者预先核对过的离线摘录。链接作为引用保留，回放不访问网络。以下为单条虚构官方说明。
+
+```json
+[{"topic":"fixture-game","version":"v1","kind":"official","published":100,"url":"https://example.invalid/v1","finding":"每轮可用两次"}]
+```
+
+回放优先采用该版本最新的官方摘录。只有社区摘录时标为 `community_only`，同级同时间说法不一致标为 `conflict`，缺少来源标为 `missing_source`。结论和领取确认在同一事务保存。与上一次同版结论有实质变化时产生本地 `change_preview`。

@@ -138,6 +138,19 @@ def accepted(db, task_id, revision, receipt, now):
             WHERE task_id=? AND revision=? AND state='unknown' AND changed<=?""",
             (now, receipt, task_id, revision, now)).rowcount == 1
 
+def reconcile(db, *, task_id, revision, outcome, reference, now):
+    """Record an operator-verified provider result for a single reservation."""
+    if outcome == "accepted":
+        return accepted(db, task_id, revision, reference, now)
+    if outcome != "not_delivered" or not reference.strip() or len(reference) > 256:
+        raise ValueError("verified outcome and provider reference required")
+    with transaction(db):
+        return db.execute("""UPDATE task_reminder
+            SET state='not_delivered', changed=?, receipt=?, reason='operator_verified'
+            WHERE task_id=? AND revision=? AND state='unknown' AND changed<=?""",
+            (now, reference, task_id, revision, now)).rowcount == 1
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Local task reminder previews; never sends messages.")
     cmd = p.add_subparsers(dest="command", required=True)
@@ -155,6 +168,11 @@ def main(argv=None):
     show.add_argument("task_id")
     history = cmd.add_parser("history")
     history.add_argument("task_id")
+    resolve = cmd.add_parser("reconcile", help="record a verified result for an unknown reservation")
+    resolve.add_argument("task_id")
+    resolve.add_argument("revision", type=int)
+    resolve.add_argument("outcome", choices=["accepted", "not_delivered"])
+    resolve.add_argument("--reference", required=True)
     cmd.add_parser("preview")
     args = vars(p.parse_args(argv))
     action = args.pop("command")
@@ -169,6 +187,8 @@ def main(argv=None):
             elif action == "show":
                 task = current(db,args["task_id"])
                 result = dict(task) if task else None
+            elif action == "reconcile":
+                result = {"updated": reconcile(db, now=now, **args)}
             elif action == "history":
                 result = [dict(row) for row in db.execute("""SELECT t.*, q.state AS reminder_state,
                     q.changed AS reminder_changed, q.reason, q.receipt FROM task_version t

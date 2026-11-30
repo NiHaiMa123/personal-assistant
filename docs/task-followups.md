@@ -27,4 +27,14 @@ when the wording or source changes. A replacement deadline may create a fresh
 reminder. Any future sender must re-read just before claiming, use a short
 request timeout, and preserve the claim on restart. An external send cannot be
 atomic with a concurrent task update, so it must not start long after its claim.
-No live scheduler, network sender or model is wired to this module.
+The staged systemd timer runs the count-only preview once a minute. The Linux
+drill uses two accelerated user-timer wakes against a synthetic database.
+
+Use `python -m assistant_cli.tasks reconcile <id> <revision> <outcome>
+--reference <provider-reference>` after an operator matches the provider
+result to that exact reservation. Accepted outcomes record the receipt.
+Use `not_delivered` only for a definitive negative result. A timeout or
+missing receipt remains unknown. A verified negative ends that reservation;
+the same revision cannot be reserved again. A newer open revision can become
+eligible after review. Repeated or stale results return `{"updated": false}`.
+Neither outcome closes the owner's task.

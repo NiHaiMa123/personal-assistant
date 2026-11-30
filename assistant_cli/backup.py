@@ -50,7 +50,8 @@ def _private_file(path):
 
 
 def _sync(path):
-    with path.open("rb") as stream:
+    # Windows requires a writable handle for FlushFileBuffers.
+    with path.open("r+b") as stream:
         os.fsync(stream.fileno())
 
 

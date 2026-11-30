@@ -1,0 +1,20 @@
+[Unit]
+Description=Review current personal-assistant task windows (counts only)
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=pa-task-review
+WorkingDirectory=/opt/personal-assistant/cli
+StateDirectory=pa-task-review
+StateDirectoryMode=0700
+Environment=XDG_STATE_HOME=/var/lib/pa-task-review
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m assistant_cli.review_preview
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+TimeoutStartSec=60s

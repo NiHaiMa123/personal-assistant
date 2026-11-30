@@ -4,7 +4,8 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from deploy.qq_digest import ZONE, read_report, dispatch
+if os.name == "posix":
+    from deploy.qq_digest import ZONE, read_report, dispatch
 
 @unittest.skipUnless(os.name == 'posix', 'QQ production service runs on Linux')
 class TestDigest(unittest.TestCase):
@@ -32,5 +33,6 @@ class TestDigest(unittest.TestCase):
             raise TimeoutError()
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(dispatch(db,self.now,"demo",ambiguous),"not_confirmed:TimeoutError")
-            self.assertEqual(dispatch(db,self.now,"demo",self.fail),"skipped_duplicate")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(dispatch(db,self.now,"demo",self.fail),"unknown_previous_attempt")
             self.assertEqual(db.execute("select state from digest_delivery").fetchone()[0],"unknown")

@@ -1,0 +1,10 @@
+[Unit]
+Description=Recheck open task windows every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

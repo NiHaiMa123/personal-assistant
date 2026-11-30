@@ -54,7 +54,8 @@ def dispatch(db, now, body, sender):
     with db:
         if db.execute("INSERT OR IGNORE INTO digest_delivery VALUES(?, 'unknown', ?, NULL)",
                       (day, now.isoformat())).rowcount != 1:
-            return "skipped_duplicate"
+            state = db.execute("SELECT state FROM digest_delivery WHERE day=?", (day,)).fetchone()[0]
+            return "skipped_duplicate" if state == "accepted" else "unknown_previous_attempt"
     try:
         received = sender(body)
         if not isinstance(received, str) or not received:

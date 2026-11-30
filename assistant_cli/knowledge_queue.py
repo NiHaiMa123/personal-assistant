@@ -122,18 +122,23 @@ def claim(db, *, now):
 
 def complete(db, *, token, evidence_ids, now):
     """Acknowledge only the exact batch held by the current, unexpired worker."""
-    if not isinstance(evidence_ids, (list, tuple)) or not all(map(valid_label, evidence_ids)):
-        return False
-    supplied_ids = sorted(evidence_ids)
     db.execute("BEGIN IMMEDIATE")
     with db:
-        job = db.execute("""
-            SELECT id FROM knowledge_job WHERE token=? AND completed IS NULL AND lease_until>?
-        """, (token, now)).fetchone()
-        if job is None or supplied_ids != _members(db, job[0]):
-            return False
-        db.execute("UPDATE knowledge_job SET completed=? WHERE id=?", (now, job[0]))
-        return True
+        return _finish_job(db, token, evidence_ids, now) is not None
+
+
+def _finish_job(db, token, evidence_ids, now):
+    """Mark the batch processed inside the caller's write transaction."""
+    if not isinstance(evidence_ids, (list, tuple)) or not all(map(valid_label, evidence_ids)):
+        return None
+    job = db.execute("""
+        SELECT id, topic, version FROM knowledge_job
+        WHERE token=? AND completed IS NULL AND lease_until>?
+    """, (token, now)).fetchone()
+    if job is None or sorted(evidence_ids) != _members(db, job[0]):
+        return None
+    db.execute("UPDATE knowledge_job SET completed=? WHERE id=?", (now, job[0]))
+    return job
 
 
 def main(argv=None):

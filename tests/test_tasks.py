@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from assistant_cli.__main__ import connect
-from assistant_cli.tasks import accepted, claim, close_task, current, init, set_task, sweep
+from assistant_cli.tasks import accepted, claim, close_task, current, init, reconcile, set_task, sweep
 
 
 class DurableTaskTests(unittest.TestCase):
@@ -109,3 +109,31 @@ class DurableTaskTests(unittest.TestCase):
         self.assertTrue(accepted(self.db,"fictional-plan",1,"opaque",72))
         self.put(now=75,due=150,opens=120,closes=145,expected=1,evidence="confirmed")
         self.assertEqual(self.preview(124), [("fictional-plan",2)])
+
+    def test_verified_negative_is_terminal_and_stale_result_cannot_release_new_claim(self):
+        self.put()
+        self.preview(70)
+        self.assertIsNotNone(claim(self.db, "fictional-plan", 1, 71))
+        self.put(now=72, due=150, opens=120, closes=145, expected=1)
+        result = dict(task_id="fictional-plan", revision=1, outcome="not_delivered",
+                      reference="fixture-provider-case", now=121)
+        self.assertEqual(self.preview(120), [])
+        self.assertTrue(reconcile(self.db, **result))
+        self.assertEqual(self.preview(122), [("fictional-plan", 2)])
+        self.assertIsNotNone(claim(self.db, "fictional-plan", 2, 123))
+        self.assertFalse(reconcile(self.db, **(result | {"now": 124})))
+        self.assertEqual(self.state(2), "unknown")
+
+    def test_matching_acceptance_on_recovered_state_preserves_hold(self):
+        self.put()
+        self.preview(70)
+        self.assertIsNotNone(claim(self.db, "fictional-plan", 1, 71))
+        with self.db:
+            self.db.execute("INSERT INTO recovery_guard VALUES (1,70,72,?)", ("a" * 40,))
+        result = dict(task_id="fictional-plan", revision=1, outcome="accepted",
+                      reference="fixture-receipt", now=73)
+        self.assertTrue(reconcile(self.db, **result))
+        self.assertFalse(reconcile(self.db, **result))
+        self.assertEqual(self.state(1), "accepted")
+        self.assertEqual(current(self.db, "fictional-plan")["status"], "open")
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM recovery_guard").fetchone())

@@ -1,0 +1,60 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from assistant_cli.__main__ import connect, forget, remember
+from assistant_cli.context import encode
+from assistant_cli.profile import packet, record
+from assistant_cli.turn_preview import prepare
+
+
+class DialogueTurnTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.memory = connect(Path(folder.name) / "fixture.sqlite")
+        self.addCleanup(self.memory.close)
+        self.profiles = connect(Path(folder.name) / "profile.sqlite")
+        self.addCleanup(self.profiles.close)
+
+    def put(self, value, **fields):
+        args = dict(scope="play", topic="星图", attribute="preference", status="confirmed",
+                    source="fixture-owner", now=10)
+        return record(self.profiles, value=value, **(args | fields))
+
+    def turn(self, *, now=20, **fields):
+        args = dict(scope="play", topic="星图", query="早报是什么时候？", intent="factual",
+                    explicit_search=False, asks_no_search=False, needs_current=False,
+                    uncertain_fact=False, sensitive=True)
+        return prepare(self.memory, self.profiles, now=now, **(args | fields))
+
+    def test_project_turn_uses_current_fact_and_only_explicit_profile(self):
+        self.put("用中文")
+        latest = self.put("用英文", now=12)
+        self.put("没学过", attribute="knowledge_boundary", status="candidate", now=18)
+        self.put("其他项目", scope="other")
+        self.put("其他主题", topic="星盘")
+        for kind, value in (("alias", "早报|日报"), ("fact", "八点半")):
+            remember(self.memory, scope="play", kind=kind, key="生成时间", value=value,
+                     source="fixture", now=10)
+        turn = self.turn()
+        self.assertEqual([r["id"] for r in turn["profile"]["entries"]], [latest])
+        self.assertEqual([r["value"] for r in turn["memory"]["evidence"]], ["八点半"])
+        self.assertTrue(turn["plan"]["search"])
+        self.assertNotIn("早报是什么时候", encode(turn))
+        self.assertFalse(self.turn(asks_no_search=True)["plan"]["search"])
+        self.assertFalse(self.turn(intent="greeting")["plan"]["search"])
+
+    def test_shortened_expiry_no_revival_and_profile_budget(self):
+        first = self.put("固定偏好", expires=40)
+        second = self.put("固定偏好", now=12, expires=22)
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.turn(now=22)["profile"]["entries"], [])
+        self.put("字" * 500, attribute="habit")
+        self.put("短兴趣", attribute="interest")
+        result = packet(self.profiles, scope="play", topic="星图", now=23)
+        self.assertLessEqual(len(encode(result).encode()), 1200)
+        self.assertEqual([entry["attribute"] for entry in result["entries"]], ["interest"])
+        self.assertEqual(result["omitted"], 1)
+        self.assertEqual(forget(self.profiles, scope="play", kind="confirmed.preference", key="星图"), 2)
+        self.assertEqual([r["value"] for r in self.turn(now=13)["profile"]["entries"]], ["短兴趣"])
