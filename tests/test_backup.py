@@ -1,5 +1,7 @@
 from contextlib import closing
+import io
 from pathlib import Path
+import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -8,6 +10,7 @@ from assistant_cli.backup import DATABASE, restore, snapshot
 from assistant_cli.tasks import init, set_task, sweep, claim, accepted, close_task
 from assistant_cli.profile import packet
 from assistant_cli.turn_preview import prepare
+from deploy.offhost_restore import unpack
 
 
 class RecoveryDrillTests(unittest.TestCase):
@@ -96,6 +99,24 @@ class RecoveryDrillTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "schema"):
             snapshot(self.path, self.root / "wrong", store="knowledge", revision="a" * 40)
         self.assertFalse((self.root / "wrong").exists())
+
+    def test_receiver_rejects_partial_duplicate_link_and_unexpected_members(self):
+        expected = "assistant/manifest.json"
+        for i, (names, link) in enumerate((([expected], False), ([expected, expected], False),
+                                          ([expected], True), (["../escaped"], False))):
+            archive = self.root / f"{i}.tar"
+            with tarfile.open(archive, "w") as tar:
+                for name in names:
+                    info = tarfile.TarInfo(name)
+                    if link:
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = "../escaped"
+                    else:
+                        info.size = 1
+                    tar.addfile(info, io.BytesIO(b"x"))
+            with self.subTest(names=names, link=link), self.assertRaises(ValueError):
+                unpack(archive, self.root / str(i))
+        self.assertFalse((self.root / "escaped").exists())
 
     def test_quarantined_profile_and_main_store_do_not_feed_a_new_turn(self):
         remember(self.db, scope="fixture", kind="confirmed.preference", key="topic",

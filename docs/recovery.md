@@ -38,8 +38,20 @@ worker acknowledgements.
 It uses disposable GnuPG keyrings, encrypts for the test recipient, checks the
 sender cannot decrypt, decrypts as the recipient, restores into new directories
 and checks held work. It runs on one machine and cleans up its test material.
-Actual off-server storage, key custody, deletions and state after the snapshot
-require separate validation.
+
+To rehearse recovery on a separate receiver, first stage the current Git commit
+on the VPS with `deploy/stage_release.py`. From that same checkout on the
+receiver run `python -m deploy.offhost_restore SSH_ALIAS`. It accepts
+`--identity PATH` and `--gpg PATH`. The receiver needs GnuPG with gpgconf
+and Python with the Asia/Shanghai time zone available. On Windows the
+`tzdata` package supplies the time zone. SSH verifies the known host key.
+The receiver sends a disposable public key. The VPS creates five new fixture
+databases in a private temporary directory, encrypts their snapshots, checks
+its keyring cannot decrypt them, and returns the ciphertext. The receiving
+machine checks the revision, checksums and SQLite integrity, then exercises
+the restored application guards. Both sides remove their temporary material.
+Permanent off-server storage, long-term key custody and production cutover
+still require their own validation.
 
 A full service recovery plan must map the actual paths of the QQ read-only
 memory, dedup and delivery records, public-source collector baselines, service
