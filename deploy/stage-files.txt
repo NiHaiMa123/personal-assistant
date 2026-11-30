@@ -25,6 +25,7 @@ assistant_cli/public_brief.py
 assistant_cli/public_highlight.py
 assistant_cli/queue_recovery.py
 assistant_cli/qq_memory.py
+assistant_cli/qq_chat.py
 assistant_cli/release_followup.py
 assistant_cli/reset_replay.py
 assistant_cli/reset_sources.py
@@ -51,6 +52,9 @@ deploy/offhost_restore.py
 deploy/qq_digest.py
 deploy/qq_dialogue_oneshot.py
 deploy/enable-qq-dialogue.sh
+deploy/enable-qq-chat.sh
+deploy/qq_chat_probe.py
+deploy/systemd/pa-qq-chat.service
 deploy/prepare_qq_entry.py
 deploy/profile_dialogue_oneshot.py
 deploy/reset_thread_oneshot.py

@@ -1,0 +1,27 @@
+# Managed by personal-assistant QQ chat
+[Unit]
+Description=Personal assistant owner QQ conversation model
+After=network-online.target
+
+[Service]
+User=pa-brain
+Group=pa-qq
+WorkingDirectory=@RELEASE@
+Environment=HOME=/var/lib/pa-brain
+Environment=LANG=C.UTF-8
+ExecStart=/usr/bin/python3 -B -m assistant_cli.qq_chat --binary /var/lib/pa-brain/.local/bin/devin --public-db /var/lib/pa-qq-chat/knowledge.sqlite
+RuntimeDirectory=pa-qq-chat
+RuntimeDirectoryMode=0750
+StateDirectory=pa-qq-chat
+StateDirectoryMode=0700
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/pa-qq -/var/lib/pa-qq-memory
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

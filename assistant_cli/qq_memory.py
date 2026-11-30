@@ -1,4 +1,4 @@
-"""Owner-only memory lookups and optional private profile decisions. No vendor or model calls."""
+"""Route paired private messages to local memory, profile decisions or an optional chat socket."""
 import argparse
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -38,11 +38,13 @@ def _reference(db, scope, record_id):
 class MemoryReplies:
     """Claim each inbound request once, even if a send has an ambiguous result."""
 
-    def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None, profile_path=None):
+    def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None, profile_path=None,
+                 chat_socket=None):
         self.path, self.receipts, self.scope = memory_path, receipt_path, scope
         self.session = dialogue_session
         self.knowledge_path = knowledge_path
         self.profile_path = profile_path
+        self.chat_socket = chat_socket
         if profile_path is not None:
             if not self.session:
                 raise ValueError("profile commands require a dialogue session")
@@ -80,8 +82,11 @@ class MemoryReplies:
                 intent = "recall_previous" if re.search("原来|之前是|上一版", text) else "recall_change"
             if not selection and ((not product and intent not in _RECALL and intent != "greeting") or
                     (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text))):
-                self._leave_topic(owner, mid, now)
-                return None
+                if self.chat_socket and text:
+                    intent = "chat"
+                else:
+                    self._leave_topic(owner, mid, now)
+                    return None
         try:
             with closing(sqlite3.connect(self.receipts, timeout=1)) as receipt, receipt:
                 receipt.execute("BEGIN IMMEDIATE")
@@ -99,6 +104,14 @@ class MemoryReplies:
 
     def _session_key(self, owner):
         return _digest([owner, self.scope, self.session, str(self.path.resolve())])
+
+    def _chat(self, receipt, session_key, text):
+        from .qq_chat import OFFLINE, request
+        receipt.commit()
+        try:
+            return request(session_key, text, self.chat_socket)
+        except (ValueError, OSError):
+            return OFFLINE
 
     def _leave_topic(self, owner, mid, now):
         # An unrelated message belongs to another handler. Clear the pointer
@@ -132,6 +145,8 @@ class MemoryReplies:
                 db.execute("BEGIN")
                 if on_recovery_hold(db):
                     return None
+                if intent == "chat":
+                    return self._chat(receipt, session_key, text)
                 if intent == "greeting":
                     return "你好。可以问我“日报时间？”，也可以发“日报”看今天的内容。"
                 if profile_command:
@@ -154,6 +169,8 @@ class MemoryReplies:
                     focus = None
                     if follow:
                         row = _reference(db, self.scope, previous[0]) if previous else None
+                        if not previous and self.chat_socket:
+                            return self._chat(receipt, session_key, text)
                         if (not row or _digest(tuple(row)) != previous[1]
                                 or (row["expires"] is not None and row["expires"] <= now)):
                             return "你想对照哪条记录？请告诉我名称。"
@@ -161,6 +178,9 @@ class MemoryReplies:
                     turn = prepare(db, None, scope=self.scope, topic="", query=text, now=now, focus=focus, intent=intent)
                     reply = answer_text(turn)
                     cited = turn["answer"]["citations"]
+                    if (self.chat_socket and intent == "recall" and not cited and not follow
+                            and not re.search("记得|记忆|记的是|约的是", text)):
+                        return self._chat(receipt, session_key, text)
                     record_id = cited[0]["id"] if cited else None
                 if session_key and record_id is not None:
                     anchor = _reference(db, self.scope, record_id)

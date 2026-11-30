@@ -14,7 +14,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 before=$(sha256sum "$entry" | cut -d' ' -f1)
 backup=$base/qq-bot.before-$before.py
-python3 -B deploy/prepare_qq_entry.py "$entry" "$release" "$tmp/entry.py"
+python3 -B deploy/prepare_qq_entry.py "$entry" "$release" "$tmp/entry.py" "${2:-}"
 sudo -n install -d -o root -g root -m 0755 "$release" "$release/assistant_cli"
 sudo -n install -o root -g root -m 0644 assistant_cli/*.py "$release/assistant_cli/"
 # Load the actual release under the same Unix account without touching live state.

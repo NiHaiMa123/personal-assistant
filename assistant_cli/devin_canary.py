@@ -93,16 +93,19 @@ class DevinEvidenceCLI:
                 return done.stdout.decode("utf-8",errors="strict")
             yield run, config
 
+    def inventory(self, run):
+        version = run(["--version"], 5)
+        if re.findall(r"(?<![\d.])\d{4}\.\d+\.\d+(?![\d.])", version) != [VALIDATED_BUILD]:
+            raise ValueError("CLI version changed")
+        observed = self.clock()
+        return catalog_json(run(["models", "list", "--format", "json"], 8), observed)
+
     def _select(self, rows, instruction):
         if os.name != "posix" or os.geteuid() == 0:
             raise ValueError("run only on the dedicated non-root POSIX service account")
         with self.launch() as (run,config):
             def inventory():
-                version = run(["--version"],5)
-                if re.findall(r"(?<![\d.])\d{4}\.\d+\.\d+(?![\d.])",version) != [VALIDATED_BUILD]:
-                    raise ValueError("CLI version changed")
-                observed = self.clock()
-                return catalog_json(run(["models","list","--format","json"],8), observed)
+                return self.inventory(run)
             def infer(*, model_id, fast, timeout, records):
                 if (model_id, fast, records) != (MODEL_ID, False, rows):
                     raise ValueError("invalid evidence selection request")
