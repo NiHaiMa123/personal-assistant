@@ -31,6 +31,7 @@ else
     tar -xzf -
 fi
 case "$4" in
+    qq-model) sh deploy/enable-qq-chat.sh "$1" model-only; exit 0 ;;
     location-pairing)
         cp -R assistant_cli deploy "$work/"
         sudo -n systemd-run --quiet --wait --pipe --collect --service-type=oneshot \
@@ -161,6 +162,7 @@ def main(argv=None):
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
     parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "history-review", "backup-archive", "task-intake", "plan-terms", "public-plan-dialogue", "phone-location", "location-pairing", "media-captions", "caption-handoff"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--update-qq-model", action="store_true", help="update the running model service only")
     parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")
     parser.add_argument("--activate-qq-dialogue", action="store_true",
                         help="activate the owner dialogue hook after its oneshot and verify the QQ gateway")
@@ -168,6 +170,8 @@ def main(argv=None):
     parser.add_argument("--activate-qq-chat", action="store_true",
                         help="activate model-backed owner chat after a live two-turn probe")
     args = parser.parse_args(argv)
+    if args.update_qq_model and (args.oneshot or args.verify_public or args.verify_media_quota):
+        parser.error("choose the model update or staging checks")
     if (args.activate_qq_dialogue or args.activate_qq_chat) and args.oneshot != "qq-dialogue":
         parser.error("live QQ activation requires --oneshot qq-dialogue")
     if args.oneshot and (args.verify_public or args.verify_media_quota):
@@ -187,7 +191,7 @@ def main(argv=None):
         ssh.extend(["-o", "IdentitiesOnly=yes", "-i", str(args.identity)])
     remote = shlex.join(["sh", "-c", REMOTE, "stage", revision,
                          "public" if args.verify_public else "fixture",
-                         "quota" if args.verify_media_quota else "skip", args.oneshot or "full",
+                         "quota" if args.verify_media_quota else "skip", "qq-model" if args.update_qq_model else args.oneshot or "full",
                          args.model_user or "", args.model_binary or "", str(len(archive)),
                          "activate-chat" if args.activate_qq_chat else
                          "activate-qq" if args.activate_qq_dialogue else "stage"])

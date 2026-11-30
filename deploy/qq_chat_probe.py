@@ -26,8 +26,8 @@ def main():
         for mid, prompt in (("1", "请只重复这个虚构口令：" + token), ("2", "刚才的虚构口令是什么？请只写口令。")):
             reply = message(mid, prompt)
             if not reply or token not in reply:
-                from assistant_cli.qq_chat import NO_QUOTA, OFFLINE
-                reason = "quota" if reply == NO_QUOTA else "unavailable" if reply == OFFLINE else "unexpected answer"
+                from assistant_cli.qq_chat import RATE_LIMITED, OFFLINE
+                reason = "rate limited" if reply == RATE_LIMITED else "unavailable" if reply == OFFLINE else "unexpected answer"
                 raise SystemExit(f"Synthetic conversation turn {mid} failed ({reason})")
         assert message("2", "重复") is None
         assert message("3", "新对话") == "已开始新对话。"

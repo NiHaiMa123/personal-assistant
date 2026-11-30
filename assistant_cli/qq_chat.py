@@ -17,15 +17,15 @@ from uuid import uuid4
 
 from . import knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms
 from .backup import on_recovery_hold
-from .devin_canary import DevinEvidenceCLI
+from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
 from .public_brief import BEIJING, RELEASE_SOURCES
-from .swe_gate import CUTOFF_MARGIN, FREE_UNTIL, MODEL_ID, TURN_TIMEOUT, may_infer
+from .swe_gate import MODEL_ID, TURN_TIMEOUT
 from .turn_preview import answer_text, previous_release_answer, queue_missing
 
 SOCKET = "/run/pa-qq-chat/chat.sock"
 OFFLINE = "这次没有连上聊天模型，请稍后再发一条。"
-NO_QUOTA = "当前没有核验到可免费使用的聊天模型。你仍可以查询日报和本地记忆。"
+RATE_LIMITED = "SWE-2 暂时限流了，请稍后再发。"
 
 
 def public_reply(db, product, selection, offline):
@@ -86,11 +86,7 @@ class Conversation:
             with closing(sqlite3.connect(self.public_db, timeout=10)) as knowledge:
                 reply = public_reply(knowledge, product, selection, offline)
         else:
-            if self.cli.clock() + CUTOFF_MARGIN >= FREE_UNTIL:
-                return NO_QUOTA
             with self.cli.launch() as (run, config):
-                if not may_infer(self.cli.inventory(run), self.cli.clock()):
-                    return NO_QUOTA
                 prompt = config.parent/"message.txt"
                 prompt.write_text("你正在和本人用 QQ 私聊。像自然的中文聊天一样直接回答，联系最近的对话。"
                     "你不能执行任何工具、读写文件或代表用户操作。未核实的实时信息应说明。"
@@ -123,6 +119,8 @@ class Handler(socketserver.StreamRequestHandler):
                     lock.release()
             else:
                 reply = "上一条还在处理，等我答完再接着聊。"
+        except RateLimited:
+            reply = RATE_LIMITED
         except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
             reason = str(exc) if type(exc) is RuntimeError and str(exc) in {"readonly_storage", "cli_exit", "oversize_output"} else type(exc).__name__
             print("QQ chat request failed (" + reason + ")", flush=True)

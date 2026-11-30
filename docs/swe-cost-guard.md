@@ -1,4 +1,8 @@
-# SWE-2 CLI cost guard
+# SWE-2 evaluation cost guard
+
+The owner QQ chat uses standard `swe-2-high` directly and surfaces provider
+rate limits. The catalog checks and calendar cutoff below apply to the
+separate evidence-selection runner.
 
 The evaluation path fixes ordinary `swe-2-high` with Fast Mode off. It must
 obtain fresh authenticated model inventory for the same account before each

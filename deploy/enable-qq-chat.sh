@@ -34,6 +34,7 @@ elif systemctl cat pa-qq-chat.service >/dev/null 2>&1; then
 fi
 systemctl is-active --quiet pa-qq-chat.service && active=yes
 systemctl is-enabled --quiet pa-qq-chat.service 2>/dev/null && enabled=yes
+if [ "${2:-}" = model-only ]; then test "$active" = yes; fi
 sudo -n install -d -m 0755 "$release" "$release/assistant_cli" "$release/deploy"
 sudo -n install -m 0644 assistant_cli/*.py "$release/assistant_cli/"
 sudo -n install -m 0644 deploy/qq_chat_probe.py "$release/deploy/"
@@ -46,6 +47,13 @@ for _ in $(seq 1 15); do
     sudo -n -u pa-qq test -S /run/pa-qq-chat/chat.sock && break
     sleep 1
 done
+if [ "${2:-}" = model-only ]; then
+    sudo -n -u pa-qq test -S /run/pa-qq-chat/chat.sock
+    systemctl is-active --quiet pa-qq-chat.service
+    changed=no
+    printf 'QQ model service active on %s; socket ready.\n' "$revision"
+    exit 0
+fi
 (cd "$release" && sudo -n -u pa-qq /usr/bin/python3 -B -m deploy.qq_chat_probe)
 sudo -n systemctl enable pa-qq-chat.service
 sh deploy/enable-qq-dialogue.sh "$revision" --chat

@@ -52,6 +52,10 @@ def catalog_json(raw, observed_at):
     return Catalog(observed_at, tuple(result))
 
 
+class RateLimited(RuntimeError):
+    """The provider declined this request due to a rate or quota limit."""
+
+
 class DevinEvidenceCLI:
     def __init__(self, binary, *, clock=time.time):
         self.binary = Path(binary).resolve()
@@ -85,6 +89,8 @@ class DevinEvidenceCLI:
                                       timeout=timeout,check=False)
                 if done.returncode:
                     error = (done.stderr + done.stdout).lower()
+                    if re.search(rb"\b429\b|\brate[ _-]?limit(?:ed|ing|s|_exceeded)?\b|too many requests|resource[_ ]exhausted|quota exceeded", error):
+                        raise RateLimited("rate_limited")
                     if b"read-only file system" in error or b"erofs" in error:
                         raise RuntimeError("readonly_storage")
                     raise RuntimeError("cli_exit")
