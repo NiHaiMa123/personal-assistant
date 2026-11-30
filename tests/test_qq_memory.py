@@ -1,12 +1,15 @@
 from contextlib import closing
+import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import sqlite3
 import unittest
 
-from assistant_cli.__main__ import connect, remember
-from assistant_cli.qq_memory import MemoryReplies
+from assistant_cli.__main__ import connect, forget, remember
+from assistant_cli.qq_memory import FOCUS_SECONDS, MemoryReplies
 from assistant_cli.backup import STORE_FILES, restore, snapshot
 
 
@@ -23,12 +26,66 @@ class QQMemoryTests(unittest.TestCase):
             remember(db, scope=scope, kind="fact", key="日报时间",
                      value=value, source="模拟确认", now=now)
 
-    def reply(self, message_id, content="查记忆 日报时间", **overrides):
-        attrs = dict(chat_scope="c2c", user_id=self.owner, chat_id=self.owner,
+    def reply(self, message_id, content="查记忆 日报时间", *, session=None, scope="fiction", owner=None, now=100, **overrides):
+        owner = owner or self.owner
+        attrs = dict(chat_scope="c2c", user_id=owner, chat_id=owner,
                      message_id=message_id, content=content)
         attrs.update(overrides)
-        fresh = MemoryReplies(self.path, self.claims, scope="fiction")
-        return fresh.reply(SimpleNamespace(**attrs), self.owner, 100)
+        fresh = MemoryReplies(self.path, self.claims, scope=scope, dialogue_session=session)
+        return fresh.reply(SimpleNamespace(**attrs), owner, now)
+
+    def test_plain_question_and_followup_across_cli_processes_keep_evidence_and_deduplicate(self):
+        args = [sys.executable, "-X", "utf8", "-m", "assistant_cli.qq_memory", "--owner", self.owner,
+                "--scope", "fiction", "--memory", str(self.path), "--receipts", str(self.claims),
+                "--dialogue-session", "fixture-session"]
+        def run(mid, question, **overrides):
+            event = dict(chat_scope="c2c", user_id=self.owner, chat_id=self.owner, message_id=mid, content=question)
+            got = subprocess.run(args, input=json.dumps(event | overrides), encoding="utf-8", capture_output=True, check=True)
+            return json.loads(got.stdout)["preview"]
+        def put(value, when):
+            with closing(connect(self.path)) as db:
+                return remember(db, scope="fiction", kind="fact", key="集合时间", value=value,
+                                source="虚构日程", now=when)
+        old = put("08:30，暂定", 10)
+        for overrides in ({"chat_scope": "group"}, {"chat_id": "other"}, {"user_id": "other"}):
+            self.assertIsNone(run("one", "集合时间？", **overrides))
+        self.assertEqual(run("one", "集合时间？"), f"暂定 08:30 集合。\n记录 {old} · 虚构日程")
+        new = put("09:00，已确认", 20)
+        follow = "跟之前有变化吗？"
+        self.assertEqual(run("two", follow),
+                         f"现在是 09:00，已确认。原先暂定 08:30。\n记录 {new} · 虚构日程\n记录 {old} · 虚构日程")
+        self.assertIsNone(run("two", follow))
+        self.assertIsNone(run("unused", "日报"))
+        self.assertIsNone(run("unused", "Gemini CLI 最新稳定版是多少？"))
+        with closing(sqlite3.connect(self.claims)) as db:
+            dump = "\n".join(db.iterdump())
+            for private in (self.owner, "集合时间", "虚构日程", follow, "08:30", "09:00", "unused"):
+                self.assertNotIn(private, dump)
+            self.assertEqual(db.execute("SELECT count(*) FROM qq_memory_claim").fetchone()[0], 2)
+
+    def test_followup_reference_is_scoped_expires_and_detects_deleted_rowid_reuse(self):
+        self.put("原始日程", 10)
+        question, follow = "日报时间？", "跟之前有变化吗？"
+        def ask(mid, content, **fields):
+            return self.reply(mid, content, **({"session": "s"} | fields))
+        self.assertIsNone(self.reply("legacy", question))
+        self.assertIn("原始日程", ask("one", question))
+        for i, fields in enumerate(({"owner": "other-owner"}, {"scope": "other"}, {"session": "other"})):
+            self.assertIn("告诉我名称", ask(f"other-{i}", follow, **fields))
+        self.assertIn("告诉我名称", ask("expired", follow, now=100 + FOCUS_SECONDS))
+        self.assertIn("原始日程", ask("again", question, now=800))
+        with closing(connect(self.path)) as db:
+            old = db.execute("SELECT id FROM memory").fetchone()[0]
+            forget(db, scope="fiction", kind="fact", key="日报时间")
+            new = remember(db, scope="fiction", kind="fact", key="无关时间", value="私有新事项", source="fixture", now=801)
+            self.assertEqual(old, new)
+        self.assertIn("告诉我名称", ask("reused", follow, now=802))
+        self.assertIn("私有新事项", ask("named", "无关时间？", now=803))
+        self.assertIn("没有查到", ask("missing", "培训时间？", now=804))
+        self.assertIn("告诉我名称", ask("after-miss", follow, now=805))
+        self.assertIn("私有新事项", ask("new-topic", "无关时间？", now=806))
+        self.assertIsNone(ask("routed-elsewhere", "换个话题", now=807))
+        self.assertIn("告诉我名称", ask("after-topic-change", follow, now=808))
 
     def test_fresh_workers_see_current_and_previous_committed_value(self):
         self.put("晚上九点", 10)

@@ -23,6 +23,15 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 cd "$stage"
 tar -xzf -
+if [ "$4" = qq-dialogue ]; then
+    systemd-run --user --quiet --wait --pipe --collect --service-type=oneshot \
+        --working-directory="$stage" --property=NoNewPrivileges=yes \
+        --property=RestrictAddressFamilies=AF_UNIX --property=TimeoutStartSec=30s \
+        /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work" TMPDIR="$work" LANG=C.UTF-8 \
+        /usr/bin/python3 -B -m deploy.qq_dialogue_oneshot
+    printf 'VPS oneshot passed for %s\n' "$1"
+    exit 0
+fi
 sh deploy/check-stage.sh
 if [ "$3" = quota ]; then sh deploy/check-media-quota.sh; fi
 if [ "$2" = public ]; then
@@ -90,7 +99,10 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
+    parser.add_argument("--oneshot", choices=("qq-dialogue",), help="run just one transient service from the committed bundle")
     args = parser.parse_args(argv)
+    if args.oneshot and (args.verify_public or args.verify_media_quota):
+        parser.error("choose either one oneshot or the full staging checks")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]*", args.target):
         parser.error("expected an SSH alias or user@host")
     revision, archive = bundle()
@@ -100,7 +112,7 @@ def main(argv=None):
         ssh.extend(["-o", "IdentitiesOnly=yes", "-i", str(args.identity)])
     remote = shlex.join(["sh", "-c", REMOTE, "stage", revision,
                          "public" if args.verify_public else "fixture",
-                         "quota" if args.verify_media_quota else "skip"])
+                         "quota" if args.verify_media_quota else "skip", args.oneshot or "full"])
     return subprocess.run([*ssh, args.target, remote], input=archive).returncode
 
 

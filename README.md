@@ -81,6 +81,20 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 
 在本地仓库执行 `python deploy/stage_release.py SSH别名 --verify-public`。该命令从当前提交读取 `deploy/stage-files.txt` 中逐个列明的文件，经 SSH 传入独立目录，先运行合成测试、定时器及离线加密恢复演练，选用 `--verify-public` 时，再用临时定时器实际唤醒知识补查程序两次。首次分别核验 Codex、Gemini CLI 的官方版本，第二次应返回空闲。最后用独立进程核对离线回答里的版本和链接。全部通过后保留在 `~/pa-staging/<完整提交号>`，可从该目录复跑 `sh deploy/check-stage.sh`。测试主机需要 Python 3.11+、GnuPG、tar 和用户级 systemd 管理器。SSH 主机密钥须已核对。
 
+### 普通单聊问题的本机预览
+
+已绑定身份的调用方可以给 `MemoryReplies` 指定 `dialogue_session`，启用当前项目的自然语言记忆查询。也可通过标准输入在本地预览一条虚构事件：
+
+    printf '%s\n' '{"chat_scope":"c2c","chat_id":"fixture","user_id":"fixture","message_id":"demo-1","content":"集合时间？"}' |
+      python3 -m assistant_cli.qq_memory --owner fixture --scope demo --dialogue-session demo-session \
+        --memory "$scratch/assistant.sqlite3" --receipts "$scratch/qq-claims.sqlite"
+
+输入中的身份字段用于离线回放。实际渠道的调用方须从已验证的事件和绑定配置提供身份。入口输出 `preview`，由调用方决定如何使用。省略 `--dialogue-session` 时沿用原来的“查记忆 / 查旧记忆”命令。可选 `--knowledge-db` 只读本地知识库，以核验时间和原始链接回答 Codex / Gemini CLI 稳定版问题。
+
+当前问题只命中一条记录时，类似“跟之前有变化吗？”的追问会重新读取当前版本和历史证据。临时引用按所有者、项目和会话隔离，十分钟后失效；切换会话、换话题或删除原记录后，需要重新说明名称。去重库保存消息 ID 和短时引用，正文与回答留在本次进程。调用方切换话题时应更换会话键，或将该消息交给预览入口清理引用。
+
+运行 `python deploy/stage_release.py SSH别名 --oneshot qq-dialogue` 可在 VPS 临时目录复跑一段合成对话。该入口只启动一次 systemd oneshot，退出后清理临时文件。
+
 ### 公开日报、重置回复和投递核对
 
 在空的测试状态目录中运行以下命令，可生成 `latest.md` 并检查其内容、时间和当天采集记录是否一致。

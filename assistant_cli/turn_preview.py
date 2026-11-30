@@ -72,6 +72,16 @@ def memory_reply(db, scope, query, context, now, *, compare=False, previous_only
     return {"text": text, "citations": [{k: r[k] for k in ("id", "since", "source")} for r in cited]}
 
 
+def previous_release_answer(db, product, now):
+    previous = latest(db, product)
+    if not previous or previous["checked_at"] > now:
+        return None
+    name, _ = RELEASE_SOURCES[product]
+    checked = datetime.fromtimestamp(previous["checked_at"], BEIJING)
+    return {"text": f"北京时间 {checked:%Y-%m-%d %H:%M} 核验时，{name} 的稳定版是 {previous['tag']}。",
+            **previous}
+
+
 def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
             review_db=None, review_id=None, observed=None, release_product=None, focus=None, allow_public=False, **signals):
     if on_recovery_hold(db):
@@ -111,9 +121,10 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
         "memory": build_context(db, scope=scope, query=query, now=now, focus=focus,
                                 as_of=as_of,
                                 compare_current=signals["intent"] in ("recall_change", "recall_previous")),
-        "profile": packet(profile_db, scope=scope, topic=topic, now=now,
-                          max_bytes=plan["memory_budget_bytes"]),
     }
+    if profile_db is not None:
+        result["profile"] = packet(profile_db, scope=scope, topic=topic, now=now,
+                                   max_bytes=plan["memory_budget_bytes"])
     intent = signals["intent"]
     exact_key = automatic and intent == "unknown" and any(
         norm(r["key"]) == norm(query).strip(" ?？") for r in result["memory"]["evidence"])
@@ -166,13 +177,9 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
                     result["review"] = "queued" if inserted else "already_recorded"
     if (review_db is not None and wants_release and
             (release_lookup is None or signals["asks_no_search"] or result.get("public_answer", {}).get("status") == "unverified")):
-        previous = latest(review_db, release_product)
-        if previous and previous["checked_at"] <= now:
-            name, _ = RELEASE_SOURCES[release_product]
-            checked = datetime.fromtimestamp(previous["checked_at"], BEIJING)
-            result["previous_public_check"] = {
-                "text": f"北京时间 {checked:%Y-%m-%d %H:%M} 核验时，{name} 的稳定版是 {previous['tag']}。",
-                **previous}
+        previous = previous_release_answer(review_db, release_product, now)
+        if previous:
+            result["previous_public_check"] = previous
     if review_db is not None:
         updates = pending(db, review_db, scope, topic, now)
         if result.get("public_answer", {}).get("status") == "confirmed":

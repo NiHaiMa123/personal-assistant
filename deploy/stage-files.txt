@@ -33,6 +33,7 @@ deploy/digest_reconcile.py
 deploy/dialogue_samples.py
 deploy/offhost_restore.py
 deploy/qq_digest.py
+deploy/qq_dialogue_oneshot.py
 deploy/recovery_fixture.py
 deploy/stage-files.txt
 deploy/stage_release.py

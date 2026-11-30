@@ -1,33 +1,76 @@
 """Owner-only, read-only QQ memory commands. No vendor or model calls."""
+import argparse
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import hashlib
 import hmac
+import json
+from pathlib import Path
 import re
 import sqlite3
+import sys
+import time
+from types import SimpleNamespace
 
 from .context import build_context
 from .backup import on_recovery_hold
+from .dialogue_policy import read_question
+from .turn_preview import answer_text, prepare, previous_release_answer
 
 _UNAVAILABLE = "记忆暂时不可用，请稍后再试。"
 _COMMAND = re.compile(r"(查记忆|查旧记忆) ([^\s\x00-\x1f]{1,48})")
+_FOLLOW = re.compile(r"(?:那|那它|它)?(?:跟(?:以前|之前|上次)(?:相比)?有变化吗|有变化吗|改过吗|之前是几点|原来是几点|上一版呢)[？?。]?")
+_RECALL = {"recall", "recall_change", "recall_previous", "dated_recall"}
+FOCUS_SECONDS = 600
+
+
+def _digest(fields):
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+
+
+def _reference(db, scope, record_id):
+    # Superseding a record keeps its identity. Deletion and rowid reuse do not.
+    return db.execute("""SELECT key,id,scope,kind,value,source,since,expires FROM memory
+        WHERE id=? AND scope=?""", (record_id, scope)).fetchone()
 
 
 class MemoryReplies:
     """Claim each inbound request once, even if a send has an ambiguous result."""
 
-    def __init__(self, memory_path, receipt_path, *, scope):
+    def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None):
         self.path, self.receipts, self.scope = memory_path, receipt_path, scope
+        self.session = dialogue_session
+        self.knowledge_path = knowledge_path
 
     def reply(self, event, owner, now):
-        if (not owner or event.chat_scope != "c2c" or event.chat_id != owner
-                or not hmac.compare_digest(event.user_id, owner)):
+        if (not isinstance(owner, str) or not owner or event.chat_scope != "c2c" or event.chat_id != owner
+                or not isinstance(event.user_id, str) or not hmac.compare_digest(event.user_id.encode(), owner.encode())
+                or not isinstance(event.content, str)):
             return None
-        match = _COMMAND.fullmatch(event.content.strip())
+        text = event.content.strip()
+        match = _COMMAND.fullmatch(text)
         mid = event.message_id
-        if not match or not isinstance(mid, str) or not 1 <= len(mid) <= 256:
+        if not isinstance(mid, str) or not 1 <= len(mid) <= 256:
             return None
+        intent = None
+        product = None
+        follow = False
+        if not match:
+            if not self.session:
+                return None
+            if 0 < len(text) <= 1000:
+                intent, product, _ = read_question(text)
+                if self.knowledge_path is None:
+                    product = None
+                follow = bool(_FOLLOW.fullmatch(text))
+            if follow:
+                intent = "recall_previous" if re.search("原来|之前是|上一版", text) else "recall_change"
+            if (not product and intent not in _RECALL) or (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text)):
+                self._leave_topic(owner, mid, now)
+                return None
         try:
             with closing(sqlite3.connect(self.receipts, timeout=1)) as receipt, receipt:
+                receipt.execute("BEGIN IMMEDIATE")
                 if on_recovery_hold(receipt):
                     return None
                 receipt.execute("""CREATE TABLE IF NOT EXISTS qq_memory_claim(
@@ -36,20 +79,92 @@ class MemoryReplies:
                 if receipt.execute("INSERT OR IGNORE INTO qq_memory_claim VALUES (?,?)",
                                    (mid, now)).rowcount != 1:
                     return None
+                return self._answer(receipt, owner, text, match, intent, follow, product, now)
         except sqlite3.Error:
             return None
-        command, key = match.groups()
-        prior = command == "查旧记忆"
+
+    def _session_key(self, owner):
+        return _digest([owner, self.scope, self.session, str(self.path.resolve())])
+
+    def _leave_topic(self, owner, mid, now):
+        # An unrelated message belongs to another handler. Clear the pointer
+        # without claiming its ID or creating a state file for ordinary chat.
+        try:
+            uri = self.receipts.resolve().as_uri() + "?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True, timeout=1)) as receipt, receipt:
+                receipt.execute("BEGIN IMMEDIATE")
+                if not on_recovery_hold(receipt) and receipt.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='qq_memory_focus' AND type='table'").fetchone():
+                    receipt.execute("""DELETE FROM qq_memory_focus WHERE session_key=? AND touched<=?
+                        AND NOT EXISTS (SELECT 1 FROM qq_memory_claim WHERE message_id=?)""",
+                        (self._session_key(owner), now, mid))
+        except (OSError, sqlite3.Error):
+            return
+    def _answer(self, receipt, owner, text, match, intent, follow, product, now):
+        session_key = None
+        previous = None
+        if self.session:
+            session_key = self._session_key(owner)
+            receipt.execute("""CREATE TABLE IF NOT EXISTS qq_memory_focus(
+                session_key TEXT PRIMARY KEY, record_id INTEGER NOT NULL,
+                fingerprint TEXT NOT NULL, touched INTEGER NOT NULL)""")
+            receipt.execute("DELETE FROM qq_memory_focus WHERE touched<=?", (now - FOCUS_SECONDS,))
+            previous = receipt.execute("""SELECT record_id,fingerprint FROM qq_memory_focus
+                WHERE session_key=? AND touched<=?""", (session_key, now)).fetchone()
+            receipt.execute("DELETE FROM qq_memory_focus WHERE session_key=? AND touched<=?", (session_key, now))
         try:
             uri = self.path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+                db.execute("BEGIN")
                 if on_recovery_hold(db):
                     return None
+                if product:
+                    return self._public_record(product, now)
                 db.row_factory = sqlite3.Row
-                result = build_context(db, scope=self.scope, query=key, focus=key,
-                                       prior=prior, now=now, max_bytes=2400)
+                if match:
+                    command, key = match.groups()
+                    prior = command == "查旧记忆"
+                    result = build_context(db, scope=self.scope, query=key, focus=key,
+                                           prior=prior, now=now, max_bytes=2400)
+                    reply = self._command_text(result, prior)
+                    rows = result["evidence"]
+                    record_id = rows[0]["id"] if len(rows) == 1 and not result["omitted"] else None
+                else:
+                    focus = None
+                    if follow:
+                        row = _reference(db, self.scope, previous[0]) if previous else None
+                        if (not row or _digest(tuple(row)) != previous[1]
+                                or (row["expires"] is not None and row["expires"] <= now)):
+                            return "你想对照哪条记录？请告诉我名称。"
+                        focus = row["key"]
+                    turn = prepare(db, None, scope=self.scope, topic="", query=text, now=now, focus=focus, intent=intent)
+                    reply = answer_text(turn)
+                    cited = turn["answer"]["citations"]
+                    record_id = cited[0]["id"] if cited else None
+                if session_key and record_id is not None:
+                    anchor = _reference(db, self.scope, record_id)
+                    receipt.execute("""INSERT INTO qq_memory_focus VALUES(?,?,?,?)
+                        ON CONFLICT(session_key) DO UPDATE SET record_id=excluded.record_id,
+                        fingerprint=excluded.fingerprint,touched=excluded.touched
+                        WHERE qq_memory_focus.touched<=excluded.touched""",
+                        (session_key, record_id, _digest(tuple(anchor)), now))
+                return reply
         except (sqlite3.Error, OSError, ValueError, OverflowError):
             return _UNAVAILABLE
+
+    def _public_record(self, product, now):
+        uri = self.knowledge_path.resolve().as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=1)) as knowledge:
+                knowledge.execute("BEGIN")
+                previous = previous_release_answer(knowledge, product, now)
+        except sqlite3.Error:
+            return "这次未能读取本地版本核验记录。"
+        return (answer_text({"previous_public_check": previous}) if previous
+                else "本轮没有可引用的本地版本核验记录。")
+
+    @staticmethod
+    def _command_text(result, prior):
         if not result["evidence"]:
             if result["status"] == "budget_exceeded":
                 return "这条记录太长，QQ 查询不会截断记忆原文。"
@@ -61,3 +176,36 @@ class MemoryReplies:
         if result["omitted"]:
             lines.append("部分记录过长，未显示。")
         return "\n\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Preview one local QQ-shaped event from stdin.")
+    parser.add_argument("--memory", type=Path, required=True)
+    parser.add_argument("--receipts", type=Path, required=True)
+    parser.add_argument("--scope", required=True)
+    parser.add_argument("--owner", required=True)
+    parser.add_argument("--dialogue-session", help="enable natural memory questions for this session")
+    parser.add_argument("--knowledge-db", type=Path, help="read the last locally verified public release")
+    args = parser.parse_args(argv)
+    for source in (args.memory, args.knowledge_db):
+        if source and (source.resolve() == args.receipts.resolve()
+                       or (source.exists() and args.receipts.exists() and source.samefile(args.receipts))):
+            parser.error("keep receipts separate from the read-only stores")
+    try:
+        raw = sys.stdin.buffer.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("event exceeds 16 KiB")
+        event = json.loads(raw)
+        if (not isinstance(event, dict) or set(event) != {"chat_scope", "chat_id", "user_id", "message_id", "content"}
+                or not all(isinstance(v, str) for v in event.values())):
+            raise ValueError("expected one local message event")
+        bridge = MemoryReplies(args.memory, args.receipts, scope=args.scope, dialogue_session=args.dialogue_session,
+                               knowledge_path=args.knowledge_db)
+        preview = bridge.reply(SimpleNamespace(**event), args.owner, int(time.time()))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        parser.exit(2, f"preview failed: {exc}\n")
+    print(json.dumps({"preview": preview}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
