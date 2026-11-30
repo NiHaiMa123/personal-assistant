@@ -10,9 +10,9 @@ import sqlite3
 import time
 
 from .__main__ import connect, state_path
-from .context import build_context, encode
+from .context import build_context, encode, norm
 from .backup import on_recovery_hold
-from .dialogue_policy import plan_turn
+from .dialogue_policy import historical_time, plan_turn, read_question
 from .profile import packet
 from .public_brief import BEIJING, RELEASE_SOURCES, fetch_release, release_evidence
 from . import knowledge_queue, knowledge_replay
@@ -20,7 +20,7 @@ from .knowledge_public import RELEASE_PAIRS, latest
 from .release_followup import pending, supersede
 
 
-def memory_reply(db, scope, query, context, now, *, compare=False):
+def memory_reply(db, scope, query, context, now, *, compare=False, previous_only=False):
     rows = context["evidence"]
     if not rows:
         text = ("这条记录超出了本轮读取长度。" if context["status"] == "budget_exceeded"
@@ -28,37 +28,82 @@ def memory_reply(db, scope, query, context, now, *, compare=False):
         return {"text": text, "citations": []}
     if len(rows) != 1 or context["omitted"]:
         keys = list(dict.fromkeys(r["key"] for r in rows))
-        return {"text": "查到了多条记录。你想查哪一条？", "keys": keys, "citations": []}
+        text = "你想查哪一条：" + "、".join(keys) + "？" if len(keys) > 1 else "这个名称对应多条记录，暂时无法确定是哪一条。"
+        return {"text": text, "keys": keys, "citations": []}
     current = rows[0]
     cited = [current]
     text = current["value"]
-    if compare:
+    if compare or previous_only:
         prior = build_context(db, scope=scope, query=query, now=now, focus=current["key"],
                               prior=True, prior_kind=current["kind"])
         if prior["evidence"]:
             previous = prior["evidence"][0]
-            cited.append(previous)
-            text = f"之前记的是“{previous['value']}”，现在记的是“{current['value']}”。"
+            if previous_only:
+                cited = [previous]
+                text = f"上一版记的是“{previous['value']}”。"
+            else:
+                cited.append(previous)
+                text = f"之前记的是“{previous['value']}”，现在记的是“{current['value']}”。"
         else:
+            if previous_only:
+                return {"text": "没有查到上一版记录。", "citations": []}
             text = f"当前记录是“{current['value']}”。我没有查到可对照的上一版。"
     return {"text": text, "citations": [{k: r[k] for k in ("id", "since", "source")} for r in cited]}
 
 
 def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
-            review_db=None, review_id=None, observed=None, release_product="codex", focus=None, **signals):
+            review_db=None, review_id=None, observed=None, release_product=None, focus=None, allow_public=False, **signals):
     if on_recovery_hold(db):
         return {"status": "recovery_hold"}
+    signals = {"intent": None, "explicit_search": False, "asks_no_search": False, "needs_current": False,
+               "uncertain_fact": False, "sensitive": False, **signals}
+    inferred, detected_product, offline = read_question(query)
+    automatic = signals.get("intent") is None
+    if automatic:
+        signals["intent"] = inferred
+    if automatic and detected_product and release_product and detected_product != release_product:
+        return {"status": "source_mismatch", "answer": {"text": "问题中的产品与指定的查询来源不同，请确认要查哪个产品。", "citations": []}}
+    signals["asks_no_search"] |= offline
+    if allow_public and detected_product and release_lookup is None:
+        release_product = detected_product
+        release_lookup = partial(fetch_release, detected_product)
+    wants_release = release_lookup is not None or (automatic and detected_product is not None)
+    release_product = release_product or detected_product or "codex"
     plan = plan_turn(**signals)
+    as_of = None
+    point = None
+    if signals["intent"] == "dated_recall":
+        try:
+            point = historical_time(query, datetime.fromtimestamp(now, BEIJING))
+            if point is not None:
+                as_of = int(point.timestamp())
+        except (ValueError, OverflowError, OSError):
+            point = None
+        if as_of is None or as_of > now:
+            message = ("那个时间点还没到。" if as_of is not None else
+                       "你要查哪个时间点的记录？可以写“昨天 14:00”或给出具体日期和时间。")
+            return {"plan": plan, "answer": {"text": message, "citations": []}}
     result = {
         "plan": plan,
         "memory": build_context(db, scope=scope, query=query, now=now, focus=focus,
-                                compare_current=signals["intent"] == "recall_change"),
+                                as_of=as_of,
+                                compare_current=signals["intent"] in ("recall_change", "recall_previous")),
         "profile": packet(profile_db, scope=scope, topic=topic, now=now,
                           max_bytes=plan["memory_budget_bytes"]),
     }
-    if signals["intent"] in ("recall", "recall_change"):
+    intent = signals["intent"]
+    exact_key = automatic and intent == "unknown" and any(
+        norm(r["key"]) == norm(query).strip(" ?？") for r in result["memory"]["evidence"])
+    if intent in ("recall", "recall_change", "recall_previous") or exact_key:
         result["answer"] = memory_reply(db, scope, query, result["memory"], now,
-                                        compare=signals["intent"] == "recall_change")
+                                        compare=intent == "recall_change", previous_only=intent == "recall_previous")
+    elif intent == "dated_recall":
+        answer = memory_reply(db, scope, query, result["memory"], now)
+        if answer["citations"]:
+            answer["text"] = f"北京时间 {point:%Y-%m-%d %H:%M}，当时记的是“{answer['text']}”。"
+        result["answer"] = answer
+    elif automatic and intent == "greeting":
+        result["answer"] = {"text": "你好。", "citations": []}
     if review_db is not None:
         knowledge_replay.init(review_db)
     if plan["search"] and release_lookup is not None:
@@ -82,8 +127,8 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
                         topic=review_topic, version=version,
                         signal="missing_source", observed=observed)
                     result["review"] = "queued" if inserted else "already_recorded"
-    if (review_db is not None and release_lookup is not None and
-            (signals["asks_no_search"] or result.get("public_answer", {}).get("status") == "unverified")):
+    if (review_db is not None and wants_release and
+            (release_lookup is None or signals["asks_no_search"] or result.get("public_answer", {}).get("status") == "unverified")):
         previous = latest(review_db, release_product)
         if previous and previous["checked_at"] <= now:
             name, _ = RELEASE_SOURCES[release_product]
@@ -101,16 +146,42 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
             updates = [item for item in updates if item["product"] != release_product]
         if updates:
             result["release_followups"] = updates
+    if automatic and not any(k in result for k in ("answer", "public_answer", "previous_public_check")):
+        if wants_release:
+            text = "本轮没有可引用的本地版本核验记录。"
+        else:
+            text = "你想查项目里的哪条记录？"
+        result["answer"] = {"text": text, "citations": []}
     return result
+
+
+def answer_text(turn):
+    if turn.get("status") == "recovery_hold":
+        return "这份数据正在恢复核对中。"
+    lines = []
+    for key in ("public_answer", "previous_public_check", "answer"):
+        part = turn.get(key)
+        if part:
+            lines.append(part["text"])
+            if part.get("source"):
+                lines.append(part["source"])
+            for citation in part.get("citations", ()):
+                lines.append(citation["url"] if "url" in citation else f"记录 {citation['id']} · {citation['source']}")
+    for item in turn.get("release_followups", ()):
+        lines.extend([item["text"], item["citations"][0]["url"]])
+    return "\n".join(lines) or "这次没有可展示的回答。"
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("scope", "topic", "query"):
         parser.add_argument(name)
-    parser.add_argument("--intent", default="unknown")
+    parser.add_argument("--intent", help="override local recognition of supported questions")
+    parser.add_argument("--text", action="store_true", help="show the answer and its evidence")
     parser.add_argument("--focus", help="known memory key for an explicit comparison")
     lookups = parser.add_mutually_exclusive_group()
+    lookups.add_argument("--public", dest="allow_public", action="store_true",
+                         help="allow a recognized release question to select its official API")
     lookups.add_argument("--lookup-codex-release", dest="release_product", action="store_const", const="codex",
                         help="allow the fixed public release lookup when the turn calls for research")
     lookups.add_argument("--lookup-release", dest="release_product", choices=RELEASE_SOURCES)
@@ -120,19 +191,22 @@ def main(argv=None):
     for name in ("explicit-search", "asks-no-search", "needs-current", "uncertain-fact", "sensitive"):
         parser.add_argument("--" + name, action="store_true")
     args = vars(parser.parse_args(argv))
+    as_text = args.pop("text")
     product = args.pop("release_product")
     lookup = partial(fetch_release, product) if product else None
     queue_path, review_id, observed = (args.pop(k) for k in ("knowledge_db", "review_id", "observed"))
+    automatic_source = args["allow_public"] and read_question(args["query"])[1] is not None
     if (review_id is not None or observed is not None) and (
-            lookup is None or queue_path is None or not review_id or observed is None):
+            not (lookup or automatic_source) or queue_path is None or not review_id or observed is None):
         parser.error("enqueuing needs a release source, --knowledge-db, --review-id and --observed")
     path = state_path()
     with ExitStack() as stack:
         db = stack.enter_context(closing(connect(path)))
         profiles = stack.enter_context(closing(connect(path.with_name("profile.sqlite3"))))
         review_db = stack.enter_context(closing(sqlite3.connect(queue_path))) if queue_path else None
-        print(encode(prepare(db, profiles, now=int(time.time()), release_lookup=lookup, review_db=review_db,
-                             review_id=review_id, observed=observed, release_product=product or "codex", **args)))
+        turn = prepare(db, profiles, now=int(time.time()), release_lookup=lookup, review_db=review_db,
+                       review_id=review_id, observed=observed, release_product=product, **args)
+        print(answer_text(turn) if as_text else encode(turn))
 
 
 if __name__ == "__main__":

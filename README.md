@@ -52,7 +52,16 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
     python3 -m assistant_cli.profile record demo 星图 preference confirmed 简体中文 --source synthetic-owner
     python3 -m assistant_cli.turn_preview demo 星图 '星图更新了吗？' --intent factual
 
-对话预览返回搜索决策、项目事实和限长画像。查询当前记忆使用 `--intent recall`，对照前后版本使用 `--intent recall_change`。搜索时可选 `--lookup-release codex` 或 `--lookup-release gemini-cli`，`--asks-no-search` 关闭本轮查询。客户端只请求预设的官方发布 API。画像独立保存在 `profile.sqlite3`。用 `profile show demo 星图` 查看当前确认项，用 `profile forget demo 星图 preference confirmed` 删除该项各版本。主库、画像、知识队列的备份参数见[恢复说明](docs/recovery.md)。
+省略 `--intent` 时，对话预览会在本地识别一部分常用问法。加 `--text` 可以直接看短答和出处。例如：
+
+    python3 -m assistant_cli.turn_preview demo 日程 '集合时间跟之前有变化吗？' --text
+    python3 -m assistant_cli.turn_preview demo 日程 '昨天 14:00 当时记的集合时间是几点？' --text
+    python3 -m assistant_cli.turn_preview demo 工具 'Gemini CLI 最新稳定版是多少？' --public --text
+    python3 -m assistant_cli.turn_preview demo 工具 '这次别联网，Gemini CLI 最新稳定版是多少？' --knowledge-db "$XDG_STATE_HOME/queue.sqlite" --text
+
+带明确时间点的记忆问题按北京时间回看当时的记录。“上一版”可返回原始来源，“有变化吗”会对照前后两个版本。公开问答支持 Codex 和 Gemini CLI 的稳定版；`--public` 允许匹配到的问法查询对应的官方接口。问已安装版本、引用别人的问题或同时比较两个产品时，自动识别不会访问版本 API。可以继续传 `--intent` 和 `--lookup-release` 指定路由，自然语言中的明确禁搜和 `--asks-no-search` 对本轮仍然生效。
+
+默认 JSON 输出保留搜索决策、记忆及限长画像。画像独立保存在 `profile.sqlite3`。用 `profile show demo 星图` 查看当前确认项，用 `profile forget demo 星图 preference confirmed` 删除该项各版本。主库、画像、知识队列的备份参数见[恢复说明](docs/recovery.md)。
 
 知识队列的领取和恢复见[队列示例](docs/dialogue-knowledge.md#在独立测试库中复跑)。验收来源核对时，可向测试库入队一条 `fixture-game / v1` 证据，直接运行以下命令，由回放程序负责领取。
 

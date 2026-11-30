@@ -62,15 +62,19 @@ with sqlite3.connect(db) as conn:
     assert "private-ref" not in public_dump and "private synthetic" not in public_dump
     assert conn.execute("SELECT count(*) FROM knowledge_job").fetchone() == (2,)
 for product, repo in products.items():
+    name = "Codex" if product == "codex" else "Gemini CLI"
     raw = subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.turn_preview",
-        "fixture", "releases", "version", "--intent", "factual", "--asks-no-search",
-        "--lookup-release", product, "--knowledge-db", str(db)])
+        "fixture", "releases", f"这次别联网，{name} 最新稳定版是多少？", "--public", "--knowledge-db", str(db)])
     turn = json.loads(raw)
     check = turn["previous_public_check"]
     citation, = check["citations"]
     assert not turn["plan"]["search"] and citation["kind"] == "official"
     assert citation["url"] == f"https://github.com/{repo}/releases/tag/{check['tag']}"
     print(citation["url"])
+spoken = subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.turn_preview",
+    "fixture", "releases", "Gemini CLI 最新稳定版是多少？", "--public", "--text"]).decode()
+assert "Gemini CLI 最新稳定版是 " in spoken
+assert "https://github.com/google-gemini/gemini-cli/releases/tag/" in spoken
 def next_session():
     return json.loads(subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.turn_preview",
         "fixture", "release-watch", "session", "--intent", "greeting", "--knowledge-db", str(db)]))

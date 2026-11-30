@@ -1,12 +1,17 @@
 from pathlib import Path
+from datetime import datetime
+import os
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import unittest
 
 from assistant_cli.__main__ import connect, forget, remember
 from assistant_cli.context import encode
 from assistant_cli.profile import packet, record
-from assistant_cli.turn_preview import prepare
+from assistant_cli.turn_preview import answer_text, prepare
+from assistant_cli.public_brief import BEIJING
 
 
 class DialogueTurnTests(unittest.TestCase):
@@ -83,3 +88,65 @@ class DialogueTurnTests(unittest.TestCase):
         self.assertIn("九点，暂定", changed["text"])
         self.assertEqual([r["id"] for r in changed["citations"]], [new, old])
         self.assertEqual(self.turn(intent="recall", query="到账了吗")["answer"]["citations"], [])
+
+    def test_plain_questions_choose_scoped_current_previous_and_as_of_versions(self):
+        def stamp(day, hour):
+            return int(datetime(2026, 11, day, hour, tzinfo=BEIJING).timestamp())
+        params = dict(scope="play", kind="fact", key="集合时间", source="虚构备注")
+        old = remember(self.memory, **params, value="九点，暂定", now=stamp(28, 4))
+        new = remember(self.memory, **params, value="八点半，确认", now=stamp(29, 15))
+        for query, ids in (
+                ("集合时间？", [new]), ("集合时间原来是几点？", [old]),
+                ("集合时间跟之前有变化吗？", [new, old]),
+                ("昨天 14:00 当时记的集合时间是几点？", [old]),
+                ("2026年11月29日下午3点时记的集合时间？", [new])):
+            with self.subTest(query=query):
+                result = self.turn(intent=None, query=query, now=stamp(30, 9))
+                self.assertEqual([r["id"] for r in result["answer"]["citations"]], ids)
+                self.assertIn("虚构备注", answer_text(result))
+        for query in ("昨天记的集合时间？", "昨天14:00和15:00的集合时间？", "2026-11-31 14:00 集合时间？",
+                      "2026-12-30 14:00 集合时间？"):
+            result = self.turn(intent=None, query=query, now=stamp(30, 9))
+            self.assertFalse(result["answer"]["citations"])
+            self.assertNotIn("memory", result)
+        self.assertFalse(self.turn(intent=None, query="集合时间？", scope="other")["answer"]["citations"])
+
+    def test_automatic_public_route_requires_permission_and_whole_supported_question(self):
+        source = {"tag_name": "demo", "draft": False, "prerelease": False,
+                  "html_url": "https://github.com/google-gemini/gemini-cli/releases/tag/demo",
+                  "published_at": "1970-01-01T00:00:01Z"}
+        q = "Gemini CLI 最新稳定版是多少？"
+        with patch("assistant_cli.turn_preview.fetch_release", return_value=source) as fetch:
+            self.turn(intent=None, query=q)
+            for query in ("这次别联网，" + q, "只看本地记录 " + q, "Gemini CLI 上次查到的版本是多少？",
+                          "请改写“" + q + "”", "我装的 Gemini CLI 是什么版本？",
+                          "Gemini CLI 最新版修复了什么？", "Codex 和 Gemini CLI 哪个更好？", "你好"):
+                self.turn(intent=None, query=query, allow_public=True)
+            fetch.assert_not_called()
+            result = self.turn(intent=None, query=q, allow_public=True)
+            fetch.assert_called_once_with("gemini-cli")
+            self.assertIn(source["html_url"], answer_text(result))
+
+    def test_chinese_opt_out_also_applies_to_explicit_cli_signals(self):
+        fetch = Mock(side_effect=AssertionError)
+        result = self.turn(query="别上网，Codex 的最新版本是多少？", release_lookup=fetch,
+                           explicit_search=True, intent="factual")
+        self.assertFalse(result["plan"]["search"])
+        fetch.assert_not_called()
+
+    def test_plain_cli_reads_alias_without_printing_other_context(self):
+        with TemporaryDirectory() as tmp:
+            env = {**os.environ, "LOCALAPPDATA": tmp, "XDG_STATE_HOME": tmp, "PYTHONIOENCODING": "utf-8"}
+            folder = Path(tmp) / "personal-assistant"
+            folder.mkdir()
+            db = connect(folder / "assistant.sqlite3")
+            try:
+                for kind, value in (("alias", "早报"), ("fact", "早上八点半，暂定")):
+                    remember(db, scope="demo", kind=kind, key="生成时间", value=value, source="虚构确认", now=1)
+                remember(db, scope="other", kind="fact", key="生成时间", value="其他项目", source="其他来源", now=1)
+            finally:
+                db.close()
+            run = subprocess.run([sys.executable, "-m", "assistant_cli.turn_preview", "demo", "日程",
+                                  "早报时间？", "--text"], capture_output=True, env=env,
+                                 encoding="utf-8", check=True)
+            self.assertEqual(run.stdout.strip().splitlines(), ["早上八点半，暂定", "记录 2 · 虚构确认"])
