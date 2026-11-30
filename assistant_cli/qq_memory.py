@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from .context import build_context
 from .backup import on_recovery_hold
 from .dialogue_policy import read_question
-from . import knowledge_answer, knowledge_terms, profile_dialogue
+from . import dev_session, knowledge_answer, knowledge_terms, profile_dialogue
 from .turn_preview import answer_text, prepare, previous_release_answer
 
 _UNAVAILABLE = "记忆暂时不可用，请稍后再试。"
@@ -39,12 +39,13 @@ class MemoryReplies:
     """Claim each inbound request once, even if a send has an ambiguous result."""
 
     def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None, profile_path=None,
-                 chat_socket=None):
+                 chat_socket=None, dev_socket=None):
         self.path, self.receipts, self.scope = memory_path, receipt_path, scope
         self.session = dialogue_session
         self.knowledge_path = knowledge_path
         self.profile_path = profile_path
         self.chat_socket = chat_socket
+        self.dev_socket = dev_socket
         if profile_path is not None:
             if not self.session:
                 raise ValueError("profile commands require a dialogue session")
@@ -67,9 +68,12 @@ class MemoryReplies:
         product = None
         follow = False
         selection = None
+        dev_candidate = False
+        if self.dev_socket and text:
+            dev_candidate = text in dev_session.ENTER_COMMANDS or dev_session.dev_mode(self.dev_socket)
         profile_command = profile_dialogue.parse(text) if self.profile_path is not None else None
         if not match and not profile_command:
-            if not self.session:
+            if not self.session and not dev_candidate:
                 return None
             if 0 < len(text) <= 1000:
                 intent, product, _ = read_question(text)
@@ -80,7 +84,9 @@ class MemoryReplies:
                 follow = bool(_FOLLOW.fullmatch(text))
             if follow:
                 intent = "recall_previous" if re.search("原来|之前是|上一版", text) else "recall_change"
-            if not selection and ((not product and intent not in _RECALL and intent != "greeting") or
+            if dev_candidate:
+                intent = "dev"
+            if not selection and intent != "dev" and ((not product and intent not in _RECALL and intent != "greeting") or
                     (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text))):
                 if self.chat_socket and text:
                     intent = "chat"
@@ -98,7 +104,8 @@ class MemoryReplies:
                 if receipt.execute("INSERT OR IGNORE INTO qq_memory_claim VALUES (?,?)",
                                    (mid, now)).rowcount != 1:
                     return None
-                return self._answer(receipt, owner, text, match, intent, follow, product, now, profile_command, selection)
+                return self._answer(receipt, owner, mid, text, match, intent, follow, product, now,
+                                    profile_command, selection, dev_candidate)
         except sqlite3.Error:
             return None
 
@@ -112,6 +119,16 @@ class MemoryReplies:
             return request(session_key, text, self.chat_socket)
         except (ValueError, OSError):
             return OFFLINE
+
+    def _dev(self, receipt, mid, text):
+        receipt.commit()
+        try:
+            result = dev_session.route_text(self.dev_socket, mid, text)
+        except (ValueError, OSError):
+            return True, "开发会话暂时不可用，请稍后再发。"
+        if not result.get("routed"):
+            return False, None
+        return True, result.get("reply")
 
     def _leave_topic(self, owner, mid, now):
         # An unrelated message belongs to another handler. Clear the pointer
@@ -127,8 +144,13 @@ class MemoryReplies:
                         (self._session_key(owner), now, mid))
         except (OSError, sqlite3.Error):
             return
-    def _answer(self, receipt, owner, text, match, intent, follow, product, now, profile_command, selection):
+    def _answer(self, receipt, owner, mid, text, match, intent, follow, product, now, profile_command, selection, dev_candidate):
         session_key = None
+        if dev_candidate:
+            handled, dev_reply = self._dev(receipt, mid, text)
+            if handled:
+                return dev_reply
+            intent = None
         previous = None
         if self.session:
             session_key = self._session_key(owner)
@@ -238,6 +260,7 @@ def main(argv=None):
     parser.add_argument("--dialogue-session", help="enable natural memory questions for this session")
     parser.add_argument("--knowledge-db", type=Path, help="read the last locally verified public release")
     parser.add_argument("--profile-db", type=Path, help="enable explicit owner decisions in an existing private profile store")
+    parser.add_argument("--dev-socket", help="route owner development mode through the local persistent Devin controller")
     args = parser.parse_args(argv)
     for source in (args.memory, args.knowledge_db):
         if source and (source.resolve() == args.receipts.resolve()
@@ -252,7 +275,7 @@ def main(argv=None):
                 or not all(isinstance(v, str) for v in event.values())):
             raise ValueError("expected one local message event")
         bridge = MemoryReplies(args.memory, args.receipts, scope=args.scope, dialogue_session=args.dialogue_session,
-                               knowledge_path=args.knowledge_db, profile_path=args.profile_db)
+                               knowledge_path=args.knowledge_db, profile_path=args.profile_db, dev_socket=args.dev_socket)
         preview = bridge.reply(SimpleNamespace(**event), args.owner, int(time.time()))
     except (OSError, ValueError, sqlite3.Error) as exc:
         parser.exit(2, f"preview failed: {exc}\n")

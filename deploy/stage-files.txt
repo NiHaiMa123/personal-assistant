@@ -8,6 +8,7 @@ assistant_cli/caption_handoff.py
 assistant_cli/context.py
 assistant_cli/conversation_evidence.py
 assistant_cli/devin_canary.py
+assistant_cli/dev_session.py
 assistant_cli/dialogue_policy.py
 assistant_cli/knowledge_queue.py
 assistant_cli/knowledge_public.py
@@ -51,10 +52,13 @@ deploy/dialogue_samples.py
 deploy/offhost_restore.py
 deploy/qq_digest.py
 deploy/qq_dialogue_oneshot.py
+deploy/devin_session_oneshot.py
 deploy/enable-qq-dialogue.sh
 deploy/enable-qq-chat.sh
+deploy/enable-qq-devin.sh
 deploy/enable-qq-knowledge.sh
 deploy/qq_chat_probe.py
+deploy/systemd/pa-qq-devin.service
 deploy/systemd/pa-qq-chat.service
 deploy/systemd/pa-qq-knowledge-review.service
 deploy/prepare_qq_entry.py
@@ -91,6 +95,7 @@ tests/test_caption_review.py
 tests/test_context.py
 tests/test_conversation_evidence.py
 tests/test_core.py
+tests/test_dev_session.py
 tests/test_devin_canary.py
 tests/test_dialogue_policy.py
 tests/test_knowledge_queue.py

@@ -3,6 +3,7 @@
 set -eu
 umask 077
 revision=$1
+shift
 case "$revision" in *[!a-f0-9]*|'') exit 2 ;; esac
 test "${#revision}" -eq 40
 base=/opt/personal-assistant
@@ -14,7 +15,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 before=$(sha256sum "$entry" | cut -d' ' -f1)
 backup=$base/qq-bot.before-$before.py
-python3 -B deploy/prepare_qq_entry.py "$entry" "$release" "$tmp/entry.py" "${2:-}"
+python3 -B deploy/prepare_qq_entry.py "$entry" "$release" "$tmp/entry.py" "$@"
 sudo -n install -d -o root -g root -m 0755 "$release" "$release/assistant_cli"
 sudo -n install -o root -g root -m 0644 assistant_cli/*.py "$release/assistant_cli/"
 # Load the actual release under the same Unix account without touching live state.

@@ -1,0 +1,28 @@
+# Managed by personal-assistant QQ Devin control
+[Unit]
+Description=Owner-controlled persistent Devin CLI development session
+After=network-online.target
+
+[Service]
+User=pa-devin
+Group=pa-qq
+WorkingDirectory=/var/lib/pa-devin/workspace
+Environment=HOME=/var/lib/pa-devin
+Environment=LANG=C.UTF-8
+Environment=PYTHONPATH=@RELEASE@
+ExecStart=/usr/bin/python3 -B -m assistant_cli.dev_session --binary /var/lib/pa-brain/.local/bin/devin --workspace /var/lib/pa-devin/workspace --state-db /var/lib/pa-devin/dev-session.sqlite --socket /run/pa-qq-devin/dev.sock
+RuntimeDirectory=pa-qq-devin
+RuntimeDirectoryMode=0750
+StateDirectory=pa-devin
+StateDirectoryMode=0700
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/pa-qq -/var/lib/pa-qq-memory -/var/lib/pa-qq-chat
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

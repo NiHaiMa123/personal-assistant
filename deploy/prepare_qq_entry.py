@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 
-def prepare(entry, release, destination, *, chat=False):
+def prepare(entry, release, destination, *, chat=False, dev=False):
     source = entry.read_text(encoding="utf-8")
     tree = ast.parse(source)
     hook, = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "memory_reply"]
@@ -24,6 +24,8 @@ def prepare(entry, release, destination, *, chat=False):
         constructor.keywords.append(ast.keyword(arg="dialogue_session", value=ast.Constant("owner-c2c")))
     if chat and not any(arg.arg == "chat_socket" for arg in constructor.keywords):
         constructor.keywords.append(ast.keyword(arg="chat_socket", value=ast.Constant("/run/pa-qq-chat/chat.sock")))
+    if dev and not any(arg.arg == "dev_socket" for arg in constructor.keywords):
+        constructor.keywords.append(ast.keyword(arg="dev_socket", value=ast.Constant("/run/pa-qq-devin/dev.sock")))
     lines = source.splitlines(keepends=True)
     updated = "".join(lines[:hook.lineno-1]) + ast.unparse(hook) + "\n" + "".join(lines[hook.end_lineno:])
     compile(updated, str(entry), "exec")
@@ -31,4 +33,7 @@ def prepare(entry, release, destination, *, chat=False):
 
 
 if __name__ == "__main__":
-    prepare(*(Path(arg) for arg in sys.argv[1:4]), chat=sys.argv[4:] == ["--chat"])
+    flags = sys.argv[4:]
+    if any(flag not in ("--chat", "--dev") for flag in flags) or len(flags) != len(set(flags)):
+        raise SystemExit("usage: prepare_qq_entry.py ENTRY RELEASE DESTINATION [--chat] [--dev]")
+    prepare(*(Path(arg) for arg in sys.argv[1:4]), chat="--chat" in flags, dev="--dev" in flags)

@@ -67,6 +67,7 @@ case "$4" in
         printf 'VPS media captions oneshot passed for %s\n' "$1"
         exit 0 ;;
     caption-handoff) drill=deploy.caption_handoff_oneshot ;;
+    devin-session) drill=deploy.devin_session_oneshot ;;
     qq-dialogue) drill=deploy.qq_dialogue_oneshot ;;
     profile-dialogue) drill=deploy.profile_dialogue_oneshot ;;
     reset-thread) drill=deploy.reset_thread_oneshot ;;
@@ -161,7 +162,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "profile-dialogue", "reset-thread", "history-review", "backup-archive", "task-intake", "plan-terms", "public-plan-dialogue", "phone-location", "location-pairing", "media-captions", "caption-handoff"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "devin-session", "profile-dialogue", "reset-thread", "history-review", "backup-archive", "task-intake", "plan-terms", "public-plan-dialogue", "phone-location", "location-pairing", "media-captions", "caption-handoff"), help="run just one transient service from the committed bundle")
     parser.add_argument("--update-qq-model", action="store_true", help="update the running model service only")
     parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")
     parser.add_argument("--activate-qq-dialogue", action="store_true",
