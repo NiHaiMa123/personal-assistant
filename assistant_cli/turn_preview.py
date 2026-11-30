@@ -17,6 +17,7 @@ from .profile import packet
 from .public_brief import BEIJING, RELEASE_SOURCES, fetch_release, release_evidence
 from . import knowledge_queue, knowledge_replay
 from .knowledge_public import RELEASE_PAIRS, latest
+from .release_followup import pending, supersede
 
 
 def memory_reply(db, scope, query, context, now, *, compare=False):
@@ -62,11 +63,14 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
         knowledge_replay.init(review_db)
     if plan["search"] and release_lookup is not None:
         name, _ = RELEASE_SOURCES[release_product]
+        preceding = latest(review_db, release_product) if review_db is not None else None
         # This callable accepts no personal query, memory, topic or profile.
         try:
             tag, url, published = release_evidence(release_lookup(), datetime.fromtimestamp(now, BEIJING), release_product)
             result["public_answer"] = {"status": "confirmed", "source": url,
                 "text": f"{name} 最新稳定版是 {tag}，发布于北京时间 {published.astimezone(BEIJING):%Y-%m-%d}。"}
+            if preceding and preceding["tag"] != tag:
+                supersede(db, scope, topic, release_product, preceding["check_id"])
         except (OSError, ValueError, HTTPException):
             result["public_answer"] = {"status": "unverified", "text": f"这次没能核实 {name} 的最新稳定版。"}
             if review_db is not None and review_id is not None:
@@ -87,6 +91,16 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
             result["previous_public_check"] = {
                 "text": f"北京时间 {checked:%Y-%m-%d %H:%M} 核验时，{name} 的稳定版是 {previous['tag']}。",
                 **previous}
+    if review_db is not None:
+        updates = pending(db, review_db, scope, topic, now)
+        if result.get("public_answer", {}).get("status") == "confirmed":
+            # A direct answer takes precedence over a potentially older check.
+            for item in updates:
+                if item["product"] == release_product and item["citations"][0]["url"] == result["public_answer"]["source"]:
+                    result["public_answer"]["followup_token"] = item["token"]
+            updates = [item for item in updates if item["product"] != release_product]
+        if updates:
+            result["release_followups"] = updates
     return result
 
 
@@ -109,11 +123,9 @@ def main(argv=None):
     product = args.pop("release_product")
     lookup = partial(fetch_release, product) if product else None
     queue_path, review_id, observed = (args.pop(k) for k in ("knowledge_db", "review_id", "observed"))
-    if queue_path is not None and lookup is None:
-        parser.error("--knowledge-db needs a release source")
     if (review_id is not None or observed is not None) and (
-            queue_path is None or not review_id or observed is None):
-        parser.error("enqueuing needs --knowledge-db, --review-id and --observed")
+            lookup is None or queue_path is None or not review_id or observed is None):
+        parser.error("enqueuing needs a release source, --knowledge-db, --review-id and --observed")
     path = state_path()
     with ExitStack() as stack:
         db = stack.enter_context(closing(connect(path)))

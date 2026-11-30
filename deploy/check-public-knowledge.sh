@@ -13,6 +13,8 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 db="$work/knowledge.sqlite"
 for product in codex gemini-cli; do
+    XDG_STATE_HOME="$work" /usr/bin/python3 -B -m assistant_cli.release_followup \
+        fixture release-watch "$product" --knowledge-db "$db" follow
     /usr/bin/python3 -B -m assistant_cli.knowledge_queue --db "$db" enqueue \
         "fixture-$product" "$product-stable-release" latest missing_source 1
 done
@@ -57,5 +59,17 @@ for product, repo in products.items():
     assert not turn["plan"]["search"] and citation["kind"] == "official"
     assert citation["url"] == f"https://github.com/{repo}/releases/tag/{check['tag']}"
     print(citation["url"])
-print("knowledge timer passed: first wake verified both evidence IDs, second wake idle; offline reads matched")
+def next_session():
+    return json.loads(subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.turn_preview",
+        "fixture", "release-watch", "session", "--intent", "greeting", "--knowledge-db", str(db)]))
+
+updates = next_session()["release_followups"]
+assert {u["product"] for u in updates} == set(products) and len(updates) == len(products)
+for update in updates:
+    assert update["citations"][0]["url"] == f"https://github.com/{products[update['product']]}/releases/tag/{update['tag']}"
+    ack = subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.release_followup",
+        "fixture", "release-watch", update["product"], "--knowledge-db", str(db), "seen", update["token"]])
+    assert json.loads(ack)["status"] == "seen"
+assert "release_followups" not in next_session()
+print("knowledge timer passed: two checks, idle next wake, scoped previews acknowledged across sessions")
 PY

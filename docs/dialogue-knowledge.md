@@ -54,6 +54,21 @@ python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" claim
 
 第二步访问预设的官方 API，第三步只读本地核验记录，返回当时的版本、核验时间及原始链接。在线复查失败时，当前结果仍标为未核实，旧结果单独展示。旧库中的历史结论保留，再成功访问一次官方 API 后可作为对话中的核验记录。恢复隔离中的库不会提供这些记录。
 
+### 在新会话回看已关注的版本变化
+
+在临时状态目录中，本人可为当前项目和话题关注一个公开产品。例如：
+
+    export XDG_STATE_HOME="$fixture"
+    python3 -m assistant_cli.release_followup demo 工具链 codex --knowledge-db "$fixture/queue.sqlite" follow
+    python3 -m assistant_cli.turn_preview demo 工具链 '继续昨天的事' --intent greeting --knowledge-db "$fixture/queue.sqlite"
+
+`follow` 返回当前核验版本作为起点；可加 `--expires UNIX秒` 设截止时间。如果起点为空，首次成功补查后才出现预览。已有起点时，只有核验版本与上次看到的版本不同才出现。补查期间多次变化合并为最新核验结果，回到已知版本就静默。关注只读取队列已经核验的结论。项目、话题和已读状态保存在本地主库。
+
+下次同项目同话题的对话在 `release_followups` 中返回当时的版本、原始链接、核验时间和令牌。看过后运行
+`python3 -m assistant_cli.release_followup demo 工具链 codex --knowledge-db "$fixture/queue.sqlite" seen 本次令牌`。
+已读后重启不会重提，待确认时遇到新核验需要重新查看。本轮直接查询同一个版本时，令牌随 `public_answer.followup_token` 返回。
+可随时用 `python3 -m assistant_cli.release_followup demo 工具链 codex unfollow` 取消。
+
 例：第一次问某个游戏机制，若攻略说法冲突，先标“未证实”；后台查对应版本官方说明，再选一个针对该机制的实测。下一次同类问题直接用已核验的路子，还要复查版本是否过期。
 
 ## 4. B 站只在受控边界内跑

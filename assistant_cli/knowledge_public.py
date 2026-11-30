@@ -44,14 +44,14 @@ def run_one(db, *, fetch=None, clock=time.time, product="codex"):
 def latest(db, product="codex"):
     if on_recovery_hold(db):
         return None
-    row = db.execute("""SELECT c.tag, c.url, c.published, j.completed
+    row = db.execute("""SELECT c.tag, c.url, c.published, j.completed, j.id
         FROM knowledge_result r JOIN knowledge_job j ON j.id=r.job_id
         LEFT JOIN public_release_check c ON c.job_id=j.id
         WHERE r.topic=? AND r.version=? ORDER BY r.job_id DESC LIMIT 1""", RELEASE_PAIRS[product]).fetchone()
     if not row or row[0] is None:
         return None
     return {"tag": row[0], "citations": [{"url": row[1], "published": row[2], "kind": "official"}],
-            "checked_at": row[3]}
+            "checked_at": row[3], "check_id": row[4]}
 
 
 def main(argv=None):

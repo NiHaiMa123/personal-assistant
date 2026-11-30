@@ -7,6 +7,7 @@ from unittest.mock import Mock
 from assistant_cli import knowledge_public as public, knowledge_queue as queue, knowledge_replay
 from assistant_cli.__main__ import connect
 from assistant_cli.turn_preview import prepare
+from assistant_cli.release_followup import manage
 
 
 class PublicReviewTests(TestCase):
@@ -136,3 +137,68 @@ class PublicReviewTests(TestCase):
         self.put("verified")
         self.run_worker(lambda: self.row("v1"))
         self.assertEqual(public.latest(self.db)["tag"], "v1")
+
+    def follow(self, command="follow", **fields):
+        return manage(self.memory, self.db, "fixture", "private topic", "codex", command, self.now, **fields)
+
+    def changes(self, **fields):
+        return self.turn(release_lookup=None, asks_no_search=True, **fields).get("release_followups", [])
+
+    def check(self, evidence, tag):
+        self.put(evidence)
+        self.assertEqual(self.run_worker(lambda: self.row(tag))["status"], "confirmed")
+
+    def test_scoped_offline_followup_survives_restart_until_exact_ack(self):
+        self.check("baseline", "v1")
+        self.assertEqual(self.follow()["baseline"], "v1")
+        self.assertEqual(self.changes(), [])
+        self.check("new", "v2")
+        self.assertEqual(self.changes(scope="elsewhere"), [])
+        self.assertEqual(self.changes(topic="elsewhere"), [])
+        update, = self.changes()
+        self.assertEqual((update["previous_tag"], update["tag"]), ("v1", "v2"))
+        self.assertEqual(update["citations"][0]["url"], self.row("v2")["html_url"])
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.changes(), [update])
+        self.check("same-second-fix", "v3")
+        self.assertEqual(self.follow("seen", token=update["token"])["status"], "stale")
+        new, = self.changes()
+        self.assertEqual(self.follow("seen", token=new["token"])["status"], "seen")
+        self.assertEqual(self.follow("seen", token=new["token"])["status"], "stale")
+        self.check("echo", "v3")
+        self.assertEqual(self.changes(), [])
+
+    def test_followup_rollback_expiry_and_cancel_do_not_revive_an_old_token(self):
+        self.check("baseline", "v1")
+        self.follow(expires=120)
+        self.check("change", "v2")
+        previous, = self.changes()
+        self.check("withdrawn-change", "v1")
+        self.assertFalse(self.changes())
+        self.check("reinstated", "v2")
+        self.assertEqual(self.follow("seen", token=previous["token"])["status"], "stale")
+        self.now = 120
+        self.assertFalse(self.changes())
+        self.assertEqual(self.follow(expires=200)["baseline"], "v2")
+        self.check("further", "v3")
+        self.follow("unfollow")
+        self.assertFalse(self.changes())
+        self.assertEqual(self.follow("seen", token=previous["token"])["status"], "stale")
+
+    def test_pending_first_check_and_direct_answer_never_duplicate_or_show_older_tag(self):
+        self.assertIsNone(self.follow()["baseline"])
+        self.check("first", "v1")
+        matching = self.turn(release_lookup=lambda: self.row("v1"))
+        self.assertNotIn("release_followups", matching)
+        self.assertEqual(matching["public_answer"]["followup_token"], self.changes()[0]["token"])
+        newer = self.turn(release_lookup=lambda: self.row("v2"))
+        self.assertNotIn("release_followups", newer)
+        self.assertNotIn("followup_token", newer["public_answer"])
+        self.assertFalse(self.changes())
+        self.check("next", "v2")
+        self.assertEqual(self.changes()[0]["tag"], "v2")
+        with self.db:
+            self.db.execute("INSERT INTO recovery_guard VALUES(1,5,6,?)", ("a" * 40,))
+        self.assertFalse(self.changes())
+        self.assertEqual(self.follow()["status"], "recovery_hold")

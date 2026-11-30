@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS outbox(
  summary TEXT NOT NULL, source TEXT NOT NULL, expires INTEGER NOT NULL,
  state TEXT NOT NULL DEFAULT 'preview', PRIMARY KEY(topic, revision)
 );
+CREATE TABLE IF NOT EXISTS release_follow(
+ scope TEXT NOT NULL, topic TEXT NOT NULL, product TEXT NOT NULL,
+ generation TEXT NOT NULL, seen_tag TEXT, expires INTEGER, obsolete_through INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(scope,topic,product)
+);
 """
 
 def state_path():
