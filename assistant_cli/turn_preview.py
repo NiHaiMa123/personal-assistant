@@ -16,7 +16,7 @@ from .dialogue_policy import plan_turn
 from .profile import packet
 from .public_brief import BEIJING, RELEASE_SOURCES, fetch_release, release_evidence
 from . import knowledge_queue, knowledge_replay
-from .knowledge_public import RELEASE_PAIRS
+from .knowledge_public import RELEASE_PAIRS, latest
 
 
 def memory_reply(db, scope, query, context, now, *, compare=False):
@@ -58,6 +58,8 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
     if signals["intent"] in ("recall", "recall_change"):
         result["answer"] = memory_reply(db, scope, query, result["memory"], now,
                                         compare=signals["intent"] == "recall_change")
+    if review_db is not None:
+        knowledge_replay.init(review_db)
     if plan["search"] and release_lookup is not None:
         name, _ = RELEASE_SOURCES[release_product]
         # This callable accepts no personal query, memory, topic or profile.
@@ -67,8 +69,7 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
                 "text": f"{name} 最新稳定版是 {tag}，发布于北京时间 {published.astimezone(BEIJING):%Y-%m-%d}。"}
         except (OSError, ValueError, HTTPException):
             result["public_answer"] = {"status": "unverified", "text": f"这次没能核实 {name} 的最新稳定版。"}
-            if review_db is not None:
-                knowledge_replay.init(review_db)
+            if review_db is not None and review_id is not None:
                 if on_recovery_hold(review_db):
                     result["review"] = "recovery_hold"
                 else:
@@ -77,6 +78,15 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
                         topic=review_topic, version=version,
                         signal="missing_source", observed=observed)
                     result["review"] = "queued" if inserted else "already_recorded"
+    if (review_db is not None and release_lookup is not None and
+            (signals["asks_no_search"] or result.get("public_answer", {}).get("status") == "unverified")):
+        previous = latest(review_db, release_product)
+        if previous and previous["checked_at"] <= now:
+            name, _ = RELEASE_SOURCES[release_product]
+            checked = datetime.fromtimestamp(previous["checked_at"], BEIJING)
+            result["previous_public_check"] = {
+                "text": f"北京时间 {checked:%Y-%m-%d %H:%M} 核验时，{name} 的稳定版是 {previous['tag']}。",
+                **previous}
     return result
 
 
@@ -99,9 +109,11 @@ def main(argv=None):
     product = args.pop("release_product")
     lookup = partial(fetch_release, product) if product else None
     queue_path, review_id, observed = (args.pop(k) for k in ("knowledge_db", "review_id", "observed"))
-    if any(v is not None for v in (queue_path, review_id, observed)) and (
-            lookup is None or queue_path is None or not review_id or observed is None):
-        parser.error("deferred review needs a release source, --knowledge-db, --review-id and --observed")
+    if queue_path is not None and lookup is None:
+        parser.error("--knowledge-db needs a release source")
+    if (review_id is not None or observed is not None) and (
+            queue_path is None or not review_id or observed is None):
+        parser.error("enqueuing needs --knowledge-db, --review-id and --observed")
     path = state_path()
     with ExitStack() as stack:
         db = stack.enter_context(closing(connect(path)))

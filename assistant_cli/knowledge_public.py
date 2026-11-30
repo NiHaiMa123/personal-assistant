@@ -24,8 +24,18 @@ def run_one(db, *, fetch=None, clock=time.time, product="codex"):
         tag, url, published = release_evidence(row, datetime.fromtimestamp(clock(), timezone.utc), product)
         return [{"topic": topic, "version": version, "kind": "official", "finding": tag,
                  "url": url, "published": int(published.timestamp())}]
+    def record_check(db, job_id, sources, now):
+        # The latest-release endpoint can point back to an older release.
+        # Use exactly the release returned by this request.
+        row, = sources
+        if row["published"] > now:
+            raise ValueError("release is in the future")
+        db.execute("INSERT INTO public_release_check VALUES(?,?,?,?)",
+                   (job_id, row["finding"], row["url"], row["published"]))
+        return "confirmed", row["finding"], [{k: row[k] for k in ("url", "kind", "published")}]
     try:
-        return knowledge_replay.review_once(db, lookup, clock=clock, pair=RELEASE_PAIRS[product])
+        return knowledge_replay.review_once(db, lookup, clock=clock, pair=RELEASE_PAIRS[product],
+                                            resolve_checked=record_check)
     except (ValueError, OSError, HTTPException):
         # The failed attempt retains its immutable membership for lease recovery.
         return {"status": "retry_pending"}
@@ -34,12 +44,14 @@ def run_one(db, *, fetch=None, clock=time.time, product="codex"):
 def latest(db, product="codex"):
     if on_recovery_hold(db):
         return None
-    row = db.execute("""SELECT status, finding, citations, completed
+    row = db.execute("""SELECT c.tag, c.url, c.published, j.completed
         FROM knowledge_result r JOIN knowledge_job j ON j.id=r.job_id
+        LEFT JOIN public_release_check c ON c.job_id=j.id
         WHERE r.topic=? AND r.version=? ORDER BY r.job_id DESC LIMIT 1""", RELEASE_PAIRS[product]).fetchone()
-    if not row or row[0] != "confirmed":
+    if not row or row[0] is None:
         return None
-    return {"tag": row[1], "citations": json.loads(row[2]), "checked_at": row[3]}
+    return {"tag": row[0], "citations": [{"url": row[1], "published": row[2], "kind": "official"}],
+            "checked_at": row[3]}
 
 
 def main(argv=None):

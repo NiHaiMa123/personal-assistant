@@ -78,6 +78,7 @@ class PublicReviewTests(TestCase):
             self.db.execute("INSERT INTO recovery_guard VALUES(1,5,6,?)", ("a" * 40,))
         self.assertEqual(self.run_worker(fetch)["status"], "recovery_hold")
         self.assertIsNone(public.latest(self.db))
+
         fetch.assert_not_called()
 
     def test_gemini_source_is_checked_against_its_own_repository(self):
@@ -91,3 +92,47 @@ class PublicReviewTests(TestCase):
                                 product="gemini-cli", clock=lambda: self.now)
         self.assertEqual(result["citations"][0]["url"], url)
         self.assertIsNone(public.latest(self.db))
+
+    def test_next_turn_reads_dated_check_without_network_or_new_job(self):
+        self.put("input")
+        self.run_worker(lambda: self.row("v1"))
+        self.db.close()
+        self.db = self.open()
+        self.now += 1000000
+        fetch = Mock(side_effect=TimeoutError)
+        offline = self.turn(asks_no_search=True, release_lookup=fetch, review_id=None, observed=None)
+        self.assertNotIn("public_answer", offline)
+        self.assertEqual(offline["previous_public_check"]["checked_at"], 100)
+        self.assertIn("核验时", offline["previous_public_check"]["text"])
+        self.assertEqual(self.turn(asks_no_search=True, release_lookup=fetch,
+                                   release_product="gemini-cli").get("previous_public_check"), None)
+        fetch.assert_not_called()
+        self.assertEqual(self.run_worker(fetch)["status"], "idle")
+        retry = self.turn(release_lookup=fetch)
+        self.assertEqual(retry["public_answer"]["status"], "unverified")
+        self.assertEqual(retry["previous_public_check"]["tag"], "v1")
+        self.assertEqual(retry["review"], "queued")
+        with self.db:
+            self.db.execute("INSERT INTO recovery_guard VALUES(1,5,6,?)", ("a" * 40,))
+        self.assertNotIn("previous_public_check", self.turn(asks_no_search=True))
+
+    def test_upstream_rollback_to_older_release_supersedes_previous_check(self):
+        self.put("first")
+        self.run_worker(lambda: self.row("v2"))
+        self.put("second")
+        self.now += 10
+        result = self.run_worker(lambda: self.row("v1") | {"published_at": "1970-01-01T00:00:05Z"})
+        self.assertTrue(result["change_preview"])
+        self.assertEqual(public.latest(self.db)["tag"], "v1")
+        self.assertEqual(public.latest(self.db)["checked_at"], 110)
+
+    def test_offline_catalog_never_impersonates_a_live_release_check(self):
+        topic, version = public.RELEASE_PAIR
+        self.put("offline")
+        knowledge_replay.review_once(self.db, lambda *_: [
+            {"topic": topic, "version": version, "kind": "official", "published": 98,
+             "finding": "unchecked", "url": "https://example.invalid/fixture"}], clock=lambda: self.now)
+        self.assertIsNone(public.latest(self.db))
+        self.put("verified")
+        self.run_worker(lambda: self.row("v1"))
+        self.assertEqual(public.latest(self.db)["tag"], "v1")

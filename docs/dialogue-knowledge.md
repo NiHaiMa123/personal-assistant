@@ -46,6 +46,14 @@ python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" claim
 
 最后一次领取的证据清单应只有 `e2`。每批最多领取同一主题、同一版本的 32 个 ID，确认时须交回完整清单。领取有效期为 300 秒，截止时刻起可以重领原批次，重领会换发令牌。确认命令用退出码 1 表示拒绝。复跑队列的全部合成场景可执行 `python3 -m unittest discover -s tests -p 'test_knowledge_queue.py' -v`。
 
+已核验的公开版本可在下次对话中复用。例如在上述测试目录运行：
+
+    python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" enqueue example-release codex-stable-release latest missing_source 100
+    python3 -m assistant_cli.knowledge_public --db "$fixture/queue.sqlite" review-all
+    python3 -m assistant_cli.turn_preview demo 版本 '上次查到什么版本？' --intent factual --asks-no-search --lookup-release codex --knowledge-db "$fixture/queue.sqlite"
+
+第二步访问预设的官方 API，第三步只读本地核验记录，返回当时的版本、核验时间及原始链接。在线复查失败时，当前结果仍标为未核实，旧结果单独展示。旧库中的历史结论保留，再成功访问一次官方 API 后可作为对话中的核验记录。恢复隔离中的库不会提供这些记录。
+
 例：第一次问某个游戏机制，若攻略说法冲突，先标“未证实”；后台查对应版本官方说明，再选一个针对该机制的实测。下一次同类问题直接用已核验的路子，还要复查版本是否过期。
 
 ## 4. B 站只在受控边界内跑

@@ -27,6 +27,10 @@ def init(db):
             finding TEXT, citations TEXT NOT NULL, change_preview INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS knowledge_result_pair ON knowledge_result(topic, version, job_id);
+        CREATE TABLE IF NOT EXISTS public_release_check (
+            job_id INTEGER PRIMARY KEY REFERENCES knowledge_job(id),
+            tag TEXT NOT NULL, url TEXT NOT NULL, published INTEGER NOT NULL
+        );
     """)
 
 
@@ -83,7 +87,7 @@ def _resolve(db, topic, version, now):
     return "missing_source", None, []
 
 
-def review_once(db, lookup, *, clock=time.time, pair=None):
+def review_once(db, lookup, *, clock=time.time, pair=None, resolve_checked=None):
     """Look up sources outside the lock; persist the result and finish together."""
     ticket = queue.claim(db, now=int(clock()), pair=pair)
     if ticket is None:
@@ -103,7 +107,10 @@ def review_once(db, lookup, *, clock=time.time, pair=None):
                 db.execute("""INSERT OR IGNORE INTO knowledge_source
                     (topic, version, kind, published, url, finding) VALUES (?, ?, ?, ?, ?, ?)""",
                     (topic, version, row["kind"], row["published"], row["url"], row["finding"]))
-        status, finding, citations = _resolve(db, topic, version, now)
+        if resolve_checked is None:
+            status, finding, citations = _resolve(db, topic, version, now)
+        else:
+            status, finding, citations = resolve_checked(db, job[0], sources, now)
         previous = db.execute("""SELECT status, finding FROM knowledge_result
             WHERE topic=? AND version=? ORDER BY job_id DESC LIMIT 1""", (topic, version)).fetchone()
         change = previous is not None and tuple(previous) != (status, finding)

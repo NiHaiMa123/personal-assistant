@@ -40,6 +40,9 @@ if [ "$2" = public ]; then
         esac
         /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$work/knowledge.sqlite" --product "$product" show | \
             /usr/bin/python3 -c 'import json,sys; r=json.load(sys.stdin); c=r["citations"][0]; assert c["kind"]=="official" and c["url"]=="https://github.com/"+sys.argv[1]+"/releases/tag/"+r["tag"]; print(c["url"])' "$repo"
+        XDG_STATE_HOME="$work" /usr/bin/python3 -B -m assistant_cli.turn_preview fixture releases 'version' \
+            --intent factual --asks-no-search --lookup-release "$product" --knowledge-db "$work/knowledge.sqlite" | \
+            /usr/bin/python3 -c 'import json,sys; r=json.load(sys.stdin); assert not r["plan"]["search"] and r["previous_public_check"]["citations"][0]["url"].startswith("https://github.com/"+sys.argv[1]+"/releases/tag/")' "$repo"
     done
 fi
 cd "$base"
