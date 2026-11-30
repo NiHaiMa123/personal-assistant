@@ -4,6 +4,8 @@
 
 发「日报」可查看当日日报。问「日报时间？」可查已保存的记录，有引用时可接着问「之前是几点？」。支持的官方知识问法包括「Gemini CLI 最新稳定版是多少？」和「Copilot Free 每月有多少次代码补全？」。
 
+官方知识核验结果保存在 VPS。发「这次别联网，Gemini CLI 最新稳定版是多少？」会返回上次核验时间、版本和官方链接。VPS 每十五分钟检查待补查证据，满一天的已核验来源也会复查。复查结果可在下次提问时读取。
+
 The bridge replies privately to the incoming event ID. Explicit memory lookups use the local read-only project database.
  
 - `查记忆 <记录名>` reads the currently valid record.
