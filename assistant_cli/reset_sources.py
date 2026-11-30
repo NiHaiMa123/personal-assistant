@@ -50,7 +50,9 @@ class LookupExport:
 
     def inspect(self, url):
         match = X_POST.fullmatch(url)
-        post = self.posts.get(match[2]) if match else None
+        if not match:
+            raise ValueError("expected a canonical public X post URL")
+        post = self.posts.get(match[2])
         if not post or not _post_id(post.get("author_id")):
             raise ValueError("requested original is missing from lookup export")
         author = self.users.get(post["author_id"], {})

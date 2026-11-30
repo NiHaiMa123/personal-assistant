@@ -15,7 +15,7 @@ def main():
         cli = [sys.executable, "-B", "-m"]
         lookup, posts, registry, db = [root / name for name in ("lookup.json", "posts.json", "roles.json", "reset.db")]
         common = [*cli, "assistant_cli.reset_replay", "--registry", str(registry), "--db", str(db)]
-        registry.write_text(json.dumps({"codex": {"fixturepublisher": "publisher"}}))
+        registry.write_text(json.dumps({"codex": {"fixturepub": "publisher"}}))
         stamp = int(time.time()) - 10
         def original(num, author, parent=None):
             post = dict(id=str(num), author_id=author, conversation_id="101", text=f"Fixture original {num}",
@@ -27,10 +27,10 @@ def main():
         lookup.write_text(json.dumps({"data": [original(101, "10"), original(102, "20", 101),
                                   original(103, "20", 102), original(104, "20", 103)],
             "includes": {"users": [dict(id="10", username="fixturequestion", protected=False),
-                                   dict(id="20", username="fixturepublisher", protected=False)]}}))
+                                   dict(id="20", username="fixturepub", protected=False)]}}))
 
         def permalink(num):
-            name = "fixturequestion" if num == 101 else "fixturepublisher"
+            name = "fixturequestion" if num == 101 else "fixturepub"
             return f"https://x.com/{name}/status/{num}"
 
         def ingest(num, kind, parent=None, *, wrong=False):
