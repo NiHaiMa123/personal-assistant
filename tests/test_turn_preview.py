@@ -111,6 +111,30 @@ class DialogueTurnTests(unittest.TestCase):
             self.assertNotIn("memory", result)
         self.assertFalse(self.turn(intent=None, query="集合时间？", scope="other")["answer"]["citations"])
 
+    def test_preferred_short_answers_keep_qualifiers_dates_and_source_order(self):
+        from deploy.dialogue_samples import samples
+        short, release, correction = samples()
+        self.assertEqual(short[2:], ("暂定 08:30 集合。", ["记录 1 · 模拟日程"]))
+        self.assertEqual(release[2], "Gemini CLI 最新稳定版是 v0.0.0-fixture，发布于北京时间 2026-11-26。")
+        self.assertEqual(correction[2:], ("现在是 09:00，已确认。原先暂定 08:30。",
+                                          ["记录 2 · 模拟更正", "记录 1 · 模拟日程"]))
+
+    def test_dated_and_conditional_time_quotes_remain_verbatim(self):
+        params = dict(scope="play", kind="fact", key="集合时间", source="虚构日程")
+        now = int(datetime(2026, 11, 30, 9, tzinfo=BEIJING).timestamp())
+        old = remember(self.memory, **params, value="08:30，暂定", now=now-7200)
+        value = "09:00，已确认（雨天顺延一小时）"
+        new = remember(self.memory, **params, value=value, now=now)
+        def ask(query):
+            return self.turn(intent=None, query=query, now=now)["answer"]
+        dated = ask("2026年11月30日上午8点时记的集合时间？")
+        self.assertEqual(dated["text"], "北京时间 2026-11-30 08:00，当时记的是“08:30，暂定”。")
+        self.assertEqual(dated["citations"][0]["id"], old)
+        self.assertEqual(ask("集合时间？")["text"], value)
+        changed = ask("集合时间跟之前有变化吗？")
+        self.assertEqual(changed["text"], f"现在记的是“{value}”。之前记的是“08:30，暂定”。")
+        self.assertEqual([r["id"] for r in changed["citations"]], [new, old])
+
     def test_automatic_public_route_requires_permission_and_whole_supported_question(self):
         source = {"tag_name": "demo", "draft": False, "prerelease": False,
                   "html_url": "https://github.com/google-gemini/gemini-cli/releases/tag/demo",

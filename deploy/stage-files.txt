@@ -27,6 +27,7 @@ deploy/check-media-quota.sh
 deploy/check-public-knowledge.sh
 deploy/check-stage.sh
 deploy/digest_reconcile.py
+deploy/dialogue_samples.py
 deploy/qq_digest.py
 deploy/stage-files.txt
 deploy/stage_release.py

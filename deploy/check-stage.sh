@@ -25,6 +25,23 @@ isolated() {
         TMPDIR="$work/tmp" PYTHONDONTWRITEBYTECODE=1 "$@"
 }
 isolated python3 -m unittest discover -s tests -q
+isolated python3 -m deploy.dialogue_samples > "$work/form-one"
+isolated python3 -m deploy.dialogue_samples --reverse > "$work/form-two"
+isolated python3 - "$work/form-one" "$work/form-two" <<'PY'
+from pathlib import Path
+import sys
+first, second = [Path(p).read_text().splitlines() for p in sys.argv[1:]]
+assert len(first) == len(second)
+for left, right in zip(first, second):
+    if left.startswith(("A  ", "B  ")):
+        continue
+    assert left == right
+for prefix, other in (("A  ", "B  "), ("B  ", "A  ")):
+    left = [s[3:] for s in first if s.startswith(prefix)]
+    right = [s[3:] for s in second if s.startswith(other)]
+    assert len(left) == 3 and left == right
+print("dialogue samples passed: 3 factual pairs, both presentation orders; human rating separate")
+PY
 isolated sh deploy/check-encrypted-restore.sh
 isolated python3 - <<'PY'
 from contextlib import closing

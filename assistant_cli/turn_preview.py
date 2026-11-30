@@ -6,6 +6,7 @@ from datetime import datetime
 from functools import partial
 from http.client import HTTPException
 from pathlib import Path
+import re
 import sqlite3
 import time
 
@@ -18,6 +19,14 @@ from .public_brief import BEIJING, RELEASE_SOURCES, fetch_release, release_evide
 from . import knowledge_queue, knowledge_replay
 from .knowledge_public import RELEASE_PAIRS, latest
 from .release_followup import pending, supersede
+
+
+def _time_note(record):
+    if not record["key"].endswith("时间"):
+        return None
+    # Only move a qualifier when it applies to the whole, unambiguous clock
+    # value. Keep conditional, quoted and free-form records verbatim.
+    return re.fullmatch(r"((?:[01]?\d|2[0-3]):[0-5]\d)[，,]\s*(暂定|已确认)", record["value"])
 
 
 def memory_reply(db, scope, query, context, now, *, compare=False, previous_only=False):
@@ -33,6 +42,12 @@ def memory_reply(db, scope, query, context, now, *, compare=False, previous_only
     current = rows[0]
     cited = [current]
     text = current["value"]
+    current_time = _time_note(current)
+    if current_time and not (compare or previous_only):
+        clock, status = current_time.groups()
+        event = current["key"].removesuffix("时间")
+        action = f" {event}" if event else ""
+        text = f"暂定 {clock}{action}。" if status == "暂定" else f"{clock}{action}，已确认。"
     if compare or previous_only:
         prior = build_context(db, scope=scope, query=query, now=now, focus=current["key"],
                               prior=True, prior_kind=current["kind"])
@@ -43,7 +58,13 @@ def memory_reply(db, scope, query, context, now, *, compare=False, previous_only
                 text = f"上一版记的是“{previous['value']}”。"
             else:
                 cited.append(previous)
-                text = f"之前记的是“{previous['value']}”，现在记的是“{current['value']}”。"
+                previous_time = _time_note(previous)
+                if current_time and previous_time:
+                    before, status = previous_time.groups()
+                    old = f"原先暂定 {before}" if status == "暂定" else f"原先是 {before}，已确认"
+                    text = f"现在是 {current_time[1]}，{current_time[2]}。{old}。"
+                else:
+                    text = f"现在记的是“{current['value']}”。之前记的是“{previous['value']}”。"
         else:
             if previous_only:
                 return {"text": "没有查到上一版记录。", "citations": []}
@@ -100,7 +121,8 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
     elif intent == "dated_recall":
         answer = memory_reply(db, scope, query, result["memory"], now)
         if answer["citations"]:
-            answer["text"] = f"北京时间 {point:%Y-%m-%d %H:%M}，当时记的是“{answer['text']}”。"
+            value = result["memory"]["evidence"][0]["value"]
+            answer["text"] = f"北京时间 {point:%Y-%m-%d %H:%M}，当时记的是“{value}”。"
         result["answer"] = answer
     elif automatic and intent == "greeting":
         result["answer"] = {"text": "你好。", "citations": []}
