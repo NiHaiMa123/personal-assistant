@@ -161,7 +161,7 @@ class DialogueTurnTests(unittest.TestCase):
 
     def test_public_plan_question_requires_generic_wording_and_network_permission(self):
         query = "Copilot Free 每月有多少次代码补全？"
-        with patch("assistant_cli.turn_preview.copilot_terms") as lookup:
+        with patch("assistant_cli.knowledge_terms.check") as lookup:
             for other in ("这次别联网，" + query, "我这个月的 Copilot Free 还剩多少次代码补全？",
                           "请润色：" + query, query + " 我的账号是 fixture"):
                 self.turn(intent=None, query=other, allow_public=True)
@@ -172,7 +172,7 @@ class DialogueTurnTests(unittest.TestCase):
             for status, digest in (("confirmed", public_brief.COPILOT_TERMS_DIGEST),
                                    ("unverified", "modified"), ("unverified", TimeoutError())):
                 checker = Mock(side_effect=digest) if isinstance(digest, Exception) else Mock(return_value=digest)
-                lookup.side_effect = lambda day: public_brief.copilot_terms(day, checker)
+                lookup.side_effect = lambda product, day: public_brief.copilot_terms(day, checker)
                 answer = self.turn(intent=None, query=query, allow_public=True)["public_answer"]
                 checker.assert_called_once_with()
                 self.assertEqual(answer["status"], status)

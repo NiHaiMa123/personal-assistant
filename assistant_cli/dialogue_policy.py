@@ -21,6 +21,13 @@ _COPILOT_COMPLETIONS = re.compile(
     r"(?:每月(?:最多)?(?:有|能用)?多少次代码补全|每月(?:的)?代码补全额度是多少)")
 
 
+_GOOGLE_PRO_CREDITS = re.compile(
+    r"(?:请问\s*)?google\s*ai\s*pro\s*(?:每月(?:有|能领)?多少(?:美元)?(?:云额度|云积分|cloud\s*credits)"
+    r"|(?:的)?(?:每月)?(?:云额度|云积分|cloud\s*credits)\s*(?:是多少|有多少|怎么领取))")
+_GEMINI_API_FREE = re.compile(
+    r"(?:请问\s*)?gemini\s*(?:developer\s*)?api\s*(?:有免费(?:层|额度)吗|(?:的)?免费层(?:有什么限制|能免费用吗))")
+
+
 def read_question(query):
     """Recognize the supported Chinese questions locally; return no query text."""
     text = unicodedata.normalize("NFKC", query).strip().casefold().strip("。.!！?？ ")
@@ -38,7 +45,11 @@ def read_question(query):
         intent = "factual"
         offline |= "上次" in question
     elif _COPILOT_COMPLETIONS.fullmatch(question):
-        intent = "plan_allowance"
+        intent, product = "plan_allowance", "copilot-free"
+    elif _GOOGLE_PRO_CREDITS.fullmatch(question):
+        intent, product = "plan_allowance", "google-ai-pro"
+    elif _GEMINI_API_FREE.fullmatch(question):
+        intent, product = "plan_allowance", "gemini-api-free"
     elif re.match(r"(?:请|帮我|请帮我)?(?:改写|翻译|润色|续写)", question):
         intent = "rewrite"
     elif question in {"你好", "您好", "早上好", "晚上好", "嗨"}:

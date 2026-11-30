@@ -51,13 +51,15 @@ GEMINI_PRICING = "https://aistudio.google.com/docs/pricing"
 JETBRAINS_PACK = "https://www.jetbrains.com/academy/student-pack/"
 COPILOT_FREE = Offer("每月最多 2,000 次代码补全", "GitHub Copilot Free", "个人所在地区待核对",
                      "适用于未通过组织或企业获得 Copilot 的个人开发者", COPILOT_PLANS, date(2026, 11, 30))
-OFFERS = (
-    Offer("部分 Gemini 模型有免费调用额度", "Gemini Developer API 免费层", "Google 列出的可用地区",
+GEMINI_FREE = Offer("部分 Gemini 模型有免费调用额度", "Gemini Developer API 免费层", "Google 列出的可用地区",
           "仅限支持免费层的型号，受用量限制", GEMINI_PRICING,
-          date(2026, 11, 30)),
-    Offer("每月 10 美元 Google Cloud credits", "Google AI Pro", "个人所在地区待核对",
+          date(2026, 11, 30))
+GOOGLE_PRO = Offer("每月 10 美元 Google Cloud credits", "Google AI Pro", "个人所在地区待核对",
           "须领取开发者权益，按首次激活的日期逐月发放，每笔额度自发放起一年到期",
-          GOOGLE_BENEFITS, date(2026, 11, 30)),
+          GOOGLE_BENEFITS, date(2026, 11, 30))
+OFFERS = (
+    GEMINI_FREE,
+    GOOGLE_PRO,
     Offer("学生可免费使用专业 IDE", "JetBrains Student Pack", "个人所在地区待核对",
           "认证院校的一年及以上全日制课程学生可申请，仅供非商业教育用途；仍在读可逐年续期，套餐仅含 IDE 和 .NET 工具",
           JETBRAINS_PACK, date(2026, 11, 30)),
@@ -128,14 +130,18 @@ def copilot_terms(today, check=copilot_digest):
     return checked_offer(COPILOT_FREE, today, terms_status(COPILOT_TERMS_DIGEST, check))
 
 
+GOOGLE_PLAN_DOCUMENTS = {
+    "google-ai-pro": (GOOGLE_PRO, GOOGLE_BENEFITS_DIGEST, "developers.google.com", "/profile/help/benefits?hl=en"),
+    "gemini-api-free": (GEMINI_FREE, GEMINI_PRICING_DIGEST, "aistudio.google.com", "/docs/pricing"),
+}
+
+
 def public_offers(today, check=copilot_digest, *, read_document=markdown_digest, read_article=jetbrains_digest):
     # The two Gemini offers cite different parts of the same pricing document.
     with ThreadPoolExecutor(max_workers=6) as pool:
-        documents = {COPILOT_PLANS: pool.submit(terms_status, COPILOT_TERMS_DIGEST, check),
-                     GOOGLE_BENEFITS: pool.submit(terms_status, GOOGLE_BENEFITS_DIGEST, read_document,
-                                                  "developers.google.com", "/profile/help/benefits?hl=en"),
-                     GEMINI_PRICING: pool.submit(terms_status, GEMINI_PRICING_DIGEST, read_document,
-                                                 "aistudio.google.com", "/docs/pricing")}
+        documents = {COPILOT_PLANS: pool.submit(terms_status, COPILOT_TERMS_DIGEST, check)}
+        for offer, digest, host, path in GOOGLE_PLAN_DOCUMENTS.values():
+            documents[offer.url] = pool.submit(terms_status, digest, read_document, host, path)
         articles = {key: pool.submit(terms_status, expected, read_article, key)
                     for key, expected in JETBRAINS_ARTICLES.items()}
     checks = {url: task.result() for url, task in documents.items()}

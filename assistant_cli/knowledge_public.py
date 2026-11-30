@@ -18,7 +18,7 @@ from .public_brief import fetch_release, release_evidence
 
 RELEASE_PAIR = ("codex-stable-release", "latest")
 RELEASE_PAIRS = {"codex": RELEASE_PAIR, "gemini-cli": ("gemini-cli-stable-release", "latest")}
-PUBLIC_PAIRS = {**RELEASE_PAIRS, knowledge_terms.PRODUCT: knowledge_terms.PAIR}
+PUBLIC_PAIRS = {**RELEASE_PAIRS, **knowledge_terms.PAIRS}
 
 
 def enqueue_due(db, product, now, max_age):
@@ -30,7 +30,7 @@ def enqueue_due(db, product, now, max_age):
     with db:
         if on_recovery_hold(db):
             return False
-        if product == knowledge_terms.PRODUCT:
+        if product in knowledge_terms.PAIRS:
             last = db.execute("SELECT checked_at FROM public_plan_check WHERE product=?", (product,)).fetchone()
         else:
             last = db.execute("""SELECT j.completed FROM knowledge_job j
@@ -69,8 +69,8 @@ def run_one(db, *, fetch=None, clock=time.time, product="codex", max_age=None):
                    (job_id, row["finding"], row["url"], row["published"]))
         return "confirmed", row["finding"], [{k: row[k] for k in ("url", "kind", "published")}]
     try:
-        if product == knowledge_terms.PRODUCT:
-            return knowledge_terms.review(db, clock=clock, fetch=fetch)
+        if product in knowledge_terms.PAIRS:
+            return knowledge_terms.review(db, clock=clock, fetch=fetch, product=product)
         return knowledge_replay.review_once(db, lookup, clock=clock, pair=RELEASE_PAIRS[product],
                                             resolve_checked=record_check)
     except (ValueError, OSError, HTTPException):
@@ -103,7 +103,8 @@ def main(argv=None):
     with closing(sqlite3.connect(args.db, timeout=10)) as db:
         knowledge_replay.init(db)
         if args.command == "show":
-            record = knowledge_terms.latest(db) if args.product == knowledge_terms.PRODUCT else latest(db, args.product)
+            record = (knowledge_terms.latest(db, args.product) if args.product in knowledge_terms.PAIRS
+                      else latest(db, args.product))
             print(json.dumps(record, ensure_ascii=False))
             return 0
         products = PUBLIC_PAIRS if args.command == "review-all" else (args.product,)

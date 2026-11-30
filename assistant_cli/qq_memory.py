@@ -70,8 +70,6 @@ class MemoryReplies:
                 return None
             if 0 < len(text) <= 1000:
                 intent, product, _ = read_question(text)
-                if intent == "plan_allowance":
-                    product = knowledge_terms.PRODUCT
                 if self.knowledge_path is None:
                     product = None
                 follow = bool(_FOLLOW.fullmatch(text))
@@ -174,13 +172,13 @@ class MemoryReplies:
         try:
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as knowledge:
                 knowledge.execute("BEGIN")
-                if product == knowledge_terms.PRODUCT:
-                    previous = knowledge_terms.previous_answer(knowledge, now)
+                if product in knowledge_terms.PAIRS:
+                    previous = knowledge_terms.previous_answer(knowledge, now, product)
                     return (answer_text({"previous_public_check": previous}) if previous
-                            else "本地还没有可引用的 GitHub 套餐核验记录。")
+                            else f"本地还没有可引用的{knowledge_terms.LABELS[product]}记录。")
                 previous = previous_release_answer(knowledge, product, now)
         except sqlite3.Error:
-            if product == knowledge_terms.PRODUCT:
+            if product in knowledge_terms.PAIRS:
                 return "这次未能读取本地套餐核验记录。"
             return "这次未能读取本地版本核验记录。"
         return (answer_text({"previous_public_check": previous}) if previous

@@ -31,7 +31,8 @@ systemd-run --user --quiet --collect --unit="$unit" --on-active=1s --on-unit-ina
     /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$work" XDG_STATE_HOME="$work" \
     /usr/bin/python3 -B -m assistant_cli.knowledge_public --db "$db" --max-age-seconds 86400 review-all
 tries=0
-until [ -f "$work/wakes" ] && [ "$(wc -l < "$work/wakes")" -ge 6 ]; do
+two_wakes=$(/usr/bin/python3 -B -c 'from assistant_cli.knowledge_public import PUBLIC_PAIRS; print(2 * len(PUBLIC_PAIRS))')
+until [ -f "$work/wakes" ] && [ "$(wc -l < "$work/wakes")" -ge "$two_wakes" ]; do
     tries=$((tries + 1))
     if [ "$tries" -gt 55 ]; then echo 'Knowledge review wakes did not finish' >&2; exit 1; fi
     sleep 1
@@ -48,9 +49,10 @@ work = Path(sys.argv[1])
 db = work / "knowledge.sqlite"
 wakes = [json.loads(line) for line in (work / "wakes").read_text().splitlines()]
 products = {"codex": "openai/codex", "gemini-cli": "google-gemini/gemini-cli"}
-assert [(r["product"], r["status"]) for r in wakes[:6]] == [
+from assistant_cli.knowledge_public import PUBLIC_PAIRS
+assert [(r["product"], r["status"]) for r in wakes[:2 * len(PUBLIC_PAIRS)]] == [
     (p, phase if p in products else "idle")
-    for phase in ("confirmed", "idle") for p in (*products, "copilot-free")], wakes
+    for phase in ("confirmed", "idle") for p in PUBLIC_PAIRS], wakes
 with sqlite3.connect(db) as conn:
     completed = conn.execute("""SELECT e.evidence_id,j.topic FROM knowledge_evidence e
         JOIN knowledge_job j ON e.job_id=j.id JOIN public_release_check c ON c.job_id=j.id

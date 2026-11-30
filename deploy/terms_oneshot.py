@@ -32,8 +32,8 @@ def main():
 
         def submit(now):
             with closing(connect(memory_path)) as memory, closing(sqlite3.connect(db_path)) as db:
-                with patch("assistant_cli.turn_preview.copilot_terms",
-                           lambda day: public_brief.copilot_terms(day, unavailable)):
+                with patch("assistant_cli.knowledge_terms.check",
+                           lambda product, day: public_brief.copilot_terms(day, unavailable)):
                     return prepare(memory, None, scope="fixture", topic="plans", query=query, now=now,
                                    allow_public=True, review_db=db, review_id="fixture-1", observed=now)
 
@@ -63,8 +63,49 @@ def main():
         event = dict(chat_scope="c2c", chat_id="fixture", user_id="fixture", message_id="one", content=query)
         reply = json.loads(subprocess.check_output(bridge, input=json.dumps(event).encode(), env=env))["preview"]
         assert reply == withdrawn.strip()
+
+        cloud_query = "Google AI Pro 每月有多少云额度？"
+        free_query = "Gemini Developer API 有免费层吗？"
+        paths = []
+        def read_document(host, path):
+            paths.append((host, path))
+            if host == "developers.google.com":
+                raise TimeoutError("fixture")
+            return public_brief.GEMINI_PRICING_DIGEST
+
+        with closing(connect(memory_path)) as memory, closing(sqlite3.connect(db_path)) as db:
+            def ask(question, key):
+                return prepare(memory, None, scope="fixture", topic="plans", query=question, now=now,
+                               allow_public=True, review_db=db, review_id=key, observed=now)
+            with patch("assistant_cli.knowledge_terms.markdown_digest", read_document):
+                for question in ("只看本地记录，" + cloud_query, "我这个月的 Google AI Pro 云额度还剩多少？",
+                                 "请润色：" + free_query):
+                    assert "public_answer" not in ask(question, "unused")
+                assert not paths
+                assert ask(cloud_query, "cloud-1")["review"] == "queued"
+                assert ask(cloud_query, "cloud-1")["review"] == "already_recorded"
+                free = ask(free_query, "free-1")["public_answer"]
+                assert free["status"] == "confirmed" and free["source"] == public_brief.GEMINI_PRICING
+                assert "可用地区" in free["text"] and "受用量限制" in free["text"]
+                assert paths == [("developers.google.com", "/profile/help/benefits?hl=en")] * 2 + [
+                    ("aistudio.google.com", "/docs/pricing")]
+            assert knowledge_public.run_one(db, product="google-ai-pro", clock=lambda: now + 1,
+                fetch=lambda: public_brief.GOOGLE_BENEFITS_DIGEST)["status"] == "confirmed"
+            assert knowledge_public.enqueue_due(db, "google-ai-pro", now + 3, 1)
+            def preview(question, message_id):
+                payload = dict(event, message_id=message_id, content=question)
+                return json.loads(subprocess.check_output(bridge, input=json.dumps(payload).encode(), env=env))["preview"]
+            cloud = preview(cloud_query, "cloud-matched")
+            assert "10 美元" in cloud and "须领取" in cloud and public_brief.GOOGLE_BENEFITS in cloud
+            assert knowledge_public.run_one(db, product="google-ai-pro", clock=lambda: now + 3,
+                fetch=lambda: "changed")["status"] == "terms_changed"
+            cloud = preview(cloud_query, "cloud-withdrawn")
+            assert "10 美元" not in cloud and "待重新核验" in cloud
+            assert public_brief.GOOGLE_BENEFITS in cloud
+            assert preview(free_query, "free-matched").endswith(public_brief.GEMINI_PRICING)
+            assert preview(query, "copilot-unchanged") == withdrawn.strip()
         print("Plan terms: failed question queued once; original batch confirmed; same-second correction"
-              " consumed separately; CLI and owner preview withdrew the old allowance.")
+              " consumed separately; Google credits withdrawal preserved Gemini and Copilot history.")
 
 
 if __name__ == "__main__":

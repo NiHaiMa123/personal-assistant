@@ -57,6 +57,15 @@ Copilot Free 的代码补全额度也可走补查队列。在 `turn_preview` 的
 
 在新的对话中用 `只看本地记录，Copilot Free 每月有多少次代码补全？` 和同一个 `--knowledge-db PATH` 可回看上次核验时间与出处；也可从指定知识库的本人单聊预览入口读取。读取本地记录不会创建补查作业。额度仅描述公开套餐。
 
+同一入口也支持以下两种公开提问。用表中产品名替换上述复查命令里的 `copilot-free`。三种套餐各自保留上次核验及待处理证据。
+
+| 提问示例 | 复查命令的产品名 | 核对内容 |
+| --- | --- | --- |
+| Google AI Pro 每月有多少云额度？ | `google-ai-pro` | Google Developers 权益页列出的金额、领取条件和有效期 |
+| Gemini Developer API 有免费层吗？ | `gemini-api-free` | Gemini API 定价页列出的免费层、可用地区和型号限制 |
+
+在提问前加「只看本地记录，」可离线回看。询问自己的剩余额度不会触发公开查询。
+
 ```sh
 fixture=$(mktemp -d)
 python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" enqueue e1 fixture-game v1 missing_source 100
