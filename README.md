@@ -57,9 +57,10 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
     python3 -m assistant_cli.turn_preview demo 日程 '集合时间跟之前有变化吗？' --text
     python3 -m assistant_cli.turn_preview demo 日程 '昨天 14:00 当时记的集合时间是几点？' --text
     python3 -m assistant_cli.turn_preview demo 工具 'Gemini CLI 最新稳定版是多少？' --public --text
+    python3 -m assistant_cli.turn_preview demo 工具 'Copilot Free 每月有多少次代码补全？' --public --text
     python3 -m assistant_cli.turn_preview demo 工具 '这次别联网，Gemini CLI 最新稳定版是多少？' --knowledge-db "$XDG_STATE_HOME/queue.sqlite" --text
 
-带明确时间点的记忆问题按北京时间回看当时的记录。“上一版”可返回原始来源，“有变化吗”会对照前后两个版本。公开问答支持 Codex 和 Gemini CLI 的稳定版；`--public` 允许匹配到的问法查询对应的官方接口。问已安装版本、引用别人的问题或同时比较两个产品时，自动识别不会访问版本 API。可以继续传 `--intent` 和 `--lookup-release` 指定路由，自然语言中的明确禁搜和 `--asks-no-search` 对本轮仍然生效。
+带明确时间点的记忆问题按北京时间回看当时的记录。“上一版”可返回原始来源，“有变化吗”会对照前后两个版本。公开问答支持 Codex 和 Gemini CLI 的稳定版，以及 Copilot Free 套餐的月度代码补全上限。`--public` 允许匹配到的问法查询对应的官方来源。回答补全额度时核对官方套餐文档，只有与已复核的版本一致才引用数字，并附上适用条件。个人剩余额度、已安装版本和引用别人的问题不会触发自动查询。可以继续传 `--intent` 和 `--lookup-release` 指定版本路由，自然语言中的明确禁搜和 `--asks-no-search` 对本轮仍然生效。
 
 默认 JSON 输出保留搜索决策、记忆及限长画像。画像独立保存在 `profile.sqlite3`。用 `profile show demo 星图` 查看当前确认项，用 `profile forget demo 星图 preference confirmed` 删除该项各版本。主库、画像、知识队列的备份参数见[恢复说明](docs/recovery.md)。
 

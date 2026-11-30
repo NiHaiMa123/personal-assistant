@@ -4,7 +4,7 @@ import unicodedata
 from datetime import date, datetime, timedelta
 
 _NO_SEARCH_INTENTS = frozenset({"greeting", "reflect", "rewrite", "creative"})
-_FACTUAL_INTENTS = frozenset({"factual", "research", "compare", "troubleshoot"})
+_FACTUAL_INTENTS = frozenset({"factual", "research", "compare", "troubleshoot", "plan_allowance"})
 
 # Only complete release-version questions can select an anonymous lookup.
 # Keep arbitrary text, quoted examples and questions about installed versions local.
@@ -16,6 +16,9 @@ _RELEASE = re.compile(
 _NO_SEARCH = re.compile(
     r"(?:(?:这次|本次|这回|先|请)\s*)?(?:(?:别|不要|不用|无需|禁止|不许|不必|不)"
     r"(?:再|去|帮我)?(?:上网|联网|搜索|搜|查网)|(?:只|仅)(?:用|看|查)(?:本地|已有|上次)(?:记录|结果|资料)?|离线)")
+_COPILOT_COMPLETIONS = re.compile(
+    r"(?:请问\s*)?(?:github\s*)?copilot\s*(?:free|免费版)\s*(?:的)?"
+    r"(?:每月(?:最多)?(?:有|能用)?多少次代码补全|每月(?:的)?代码补全额度是多少)")
 
 
 def read_question(query):
@@ -34,6 +37,8 @@ def read_question(query):
         product = "codex" if match[1].startswith("codex") else "gemini-cli"
         intent = "factual"
         offline |= "上次" in question
+    elif _COPILOT_COMPLETIONS.fullmatch(question):
+        intent = "plan_allowance"
     elif re.match(r"(?:请|帮我|请帮我)?(?:改写|翻译|润色|续写)", question):
         intent = "rewrite"
     elif question in {"你好", "您好", "早上好", "晚上好", "嗨"}:

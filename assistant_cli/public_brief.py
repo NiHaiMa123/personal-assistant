@@ -43,6 +43,9 @@ class Offer:
 
 # Dates record manual review of the linked offer. Fetching unrelated release
 # metadata must never renew a plan's verification or establish personal eligibility.
+COPILOT_PLANS = "https://docs.github.com/en/copilot/get-started/plans"
+COPILOT_FREE = Offer("每月最多 2,000 次代码补全", "GitHub Copilot Free", "个人所在地区待核对",
+                     "适用于未通过组织或企业获得 Copilot 的个人开发者", COPILOT_PLANS, date(2026, 11, 30))
 OFFERS = (
     Offer("部分 Gemini 模型有免费调用额度", "Gemini Developer API 免费层", "Google 列出的可用地区",
           "仅限支持免费层的型号，受用量限制", "https://aistudio.google.com/docs/pricing",
@@ -53,15 +56,12 @@ OFFERS = (
     Offer("学生可免费使用专业 IDE", "JetBrains Student Pack", "个人所在地区待核对",
           "须通过学生身份验证，每年续期，仅供非商业教育用途；AI Pro 为限时试用",
           "https://www.jetbrains.com/academy/student-pack/", date(2026, 11, 30)),
-    Offer("每月最多 2,000 次代码补全", "GitHub Copilot Free", "个人所在地区待核对",
-          "适用于未通过组织或企业获得 Copilot 的个人开发者",
-          "https://docs.github.com/en/copilot/get-started/plans", date(2026, 11, 30)),
+    COPILOT_FREE,
     Offer("每百万输入 token 2 美元、输出 token 10 美元", "Gemini 4 Carbon Standard 付费 API",
           "Gemini API 可用地区，美元计价", "12 月 1 日起分别为 4 和 20 美元，切换时区以提供方为准",
           "https://aistudio.google.com/docs/pricing#gemini-4-carbon", date(2026, 11, 30), date(2026, 11, 30)),
 )
 
-COPILOT_PLANS = "https://docs.github.com/en/copilot/get-started/plans"
 # SHA-256 of the complete English Markdown returned by the official documentation API.
 COPILOT_TERMS_DIGEST = "bcef5c701a31a399ba8aba21baaca7fb66eb209705fb7c6e703bce65881f9063"
 
@@ -82,13 +82,16 @@ def copilot_digest():
         connection.close()
 
 
-def public_offers(today, check=copilot_digest):
+def copilot_terms(today, check=copilot_digest):
     try:
         status = "matched" if check() == COPILOT_TERMS_DIGEST else "changed"
     except (ValueError, OSError, http.client.HTTPException):
         status = "unavailable"
-    return tuple(replace(o, checked=today if status == "matched" else o.checked, source_status=status)
-                 if o.url == COPILOT_PLANS else o for o in OFFERS)
+    return replace(COPILOT_FREE, checked=today if status == "matched" else COPILOT_FREE.checked, source_status=status)
+
+
+def public_offers(today, check=copilot_digest):
+    return tuple(copilot_terms(today, check) if o == COPILOT_FREE else o for o in OFFERS)
 
 
 def fetch_release(product="codex"):

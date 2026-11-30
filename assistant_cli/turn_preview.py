@@ -15,7 +15,7 @@ from .context import build_context, encode, norm
 from .backup import on_recovery_hold
 from .dialogue_policy import historical_time, plan_turn, read_question
 from .profile import packet
-from .public_brief import BEIJING, RELEASE_SOURCES, fetch_release, release_evidence
+from .public_brief import BEIJING, RELEASE_SOURCES, copilot_terms, fetch_release, release_evidence
 from . import knowledge_queue, knowledge_replay
 from .knowledge_public import RELEASE_PAIRS, latest
 from .release_followup import pending, supersede
@@ -82,6 +82,8 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
     automatic = signals.get("intent") is None
     if automatic:
         signals["intent"] = inferred
+    if inferred == "plan_allowance" and (release_product or release_lookup):
+        return {"status": "source_mismatch", "answer": {"text": "代码补全额度需要查 GitHub 套餐条款。", "citations": []}}
     if automatic and detected_product and release_product and detected_product != release_product:
         return {"status": "source_mismatch", "answer": {"text": "问题中的产品与指定的查询来源不同，请确认要查哪个产品。", "citations": []}}
     signals["asks_no_search"] |= offline
@@ -126,6 +128,19 @@ def prepare(db, profile_db, *, scope, topic, query, now, release_lookup=None,
         result["answer"] = answer
     elif automatic and intent == "greeting":
         result["answer"] = {"text": "你好。", "citations": []}
+    elif inferred == intent == "plan_allowance":
+        if allow_public and plan["search"]:
+            offer = copilot_terms(datetime.fromtimestamp(now, BEIJING).date())
+            if offer.source_status == "matched":
+                text = f"{offer.plan} {offer.benefit}，{offer.conditions}。"
+            elif offer.source_status == "changed":
+                text = "GitHub 套餐条款有变，当前的代码补全额度还需核对。"
+            else:
+                text = "这次没能读取 GitHub 套餐条款，当前的代码补全额度待核实。"
+            result["public_answer"] = {"status": "confirmed" if offer.source_status == "matched" else "unverified",
+                                       "text": text, "source": offer.url}
+        else:
+            result["answer"] = {"text": "本轮没有联网核验 GitHub 套餐条款。", "citations": []}
     if review_db is not None:
         knowledge_replay.init(review_db)
     if plan["search"] and release_lookup is not None:

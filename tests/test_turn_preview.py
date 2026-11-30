@@ -12,6 +12,7 @@ from assistant_cli.context import encode
 from assistant_cli.profile import packet, record
 from assistant_cli.turn_preview import answer_text, prepare
 from assistant_cli.public_brief import BEIJING
+from assistant_cli import public_brief
 
 
 class DialogueTurnTests(unittest.TestCase):
@@ -157,6 +158,27 @@ class DialogueTurnTests(unittest.TestCase):
                            explicit_search=True, intent="factual")
         self.assertFalse(result["plan"]["search"])
         fetch.assert_not_called()
+
+    def test_public_plan_question_requires_generic_wording_and_network_permission(self):
+        query = "Copilot Free 每月有多少次代码补全？"
+        with patch("assistant_cli.turn_preview.copilot_terms") as lookup:
+            for other in ("这次别联网，" + query, "我这个月的 Copilot Free 还剩多少次代码补全？",
+                          "请润色：" + query, query + " 我的账号是 fixture"):
+                self.turn(intent=None, query=other, allow_public=True)
+            self.turn(intent=None, query=query)
+            mismatch = self.turn(intent=None, query=query, allow_public=True, release_product="codex")
+            self.assertEqual(mismatch["status"], "source_mismatch")
+            lookup.assert_not_called()
+            for status, digest in (("confirmed", public_brief.COPILOT_TERMS_DIGEST),
+                                   ("unverified", "modified"), ("unverified", TimeoutError())):
+                checker = Mock(side_effect=digest) if isinstance(digest, Exception) else Mock(return_value=digest)
+                lookup.side_effect = lambda day: public_brief.copilot_terms(day, checker)
+                answer = self.turn(intent=None, query=query, allow_public=True)["public_answer"]
+                checker.assert_called_once_with()
+                self.assertEqual(answer["status"], status)
+                self.assertEqual(answer["source"], public_brief.COPILOT_PLANS)
+                self.assertEqual("2,000" in answer["text"], status == "confirmed")
+                self.assertEqual("未通过组织或企业" in answer["text"], status == "confirmed")
 
     def test_plain_cli_reads_alias_without_printing_other_context(self):
         with TemporaryDirectory() as tmp:

@@ -75,6 +75,12 @@ spoken = subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.tur
     "fixture", "releases", "Gemini CLI 最新稳定版是多少？", "--public", "--text"]).decode()
 assert "Gemini CLI 最新稳定版是 " in spoken
 assert "https://github.com/google-gemini/gemini-cli/releases/tag/" in spoken
+from assistant_cli.public_brief import COPILOT_FREE
+terms = json.loads(subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.turn_preview",
+    "fixture", "plans", "Copilot Free 每月有多少次代码补全？", "--public"]))["public_answer"]
+assert terms["source"] == COPILOT_FREE.url and terms["status"] in ("confirmed", "unverified")
+assert (COPILOT_FREE.benefit in terms["text"]) == (terms["status"] == "confirmed")
+print("Copilot Free dialogue document check:", terms["status"])
 def next_session():
     return json.loads(subprocess.check_output([sys.executable, "-B", "-m", "assistant_cli.turn_preview",
         "fixture", "release-watch", "session", "--intent", "greeting", "--knowledge-db", str(db)]))
