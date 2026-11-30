@@ -79,7 +79,11 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
     python3 -m assistant_cli.public_brief --state-dir "$scratch" run --public
     python3 -m assistant_cli.public_brief --state-dir "$scratch" health
 
-离线复跑可将 `--public` 换为 `--release-file fixture.json`，文件使用 GitHub 稳定版发布响应的 `tag_name`、`html_url`、`draft`、`prerelease` 和 `published_at` 字段。独立入口还有 `collect` 和 `publish`。公开源失败时退出 2，写明本轮来源缺失，同日已有的完整报告会保留。优惠的人工核对日期独立于采集时间，超过七天标为待重新核验。官方入口见 [Gemini API 定价](https://aistudio.google.com/docs/pricing)、[美国 Google AI 套餐](https://one.google.com/about/google-ai-plans/)和 [GitHub 学生权益](https://education.github.com/pack)。
+离线复跑可将 `--public` 换为 `--release-file fixture.json`，文件使用 GitHub 稳定版发布响应的 `tag_name`、`html_url`、`draft`、`prerelease` 和 `published_at` 字段。独立入口还有 `collect` 和 `publish`。发布来源失败时返回 2；同日已有的成功版本核验会保留。
+
+公开采集还会读取 GitHub 官方英文套餐文档。只有整份文档的 SHA-256 与人工核对的版本完全匹配，才更新 Copilot Free 的核对日。内容变化或抓取失败时，日报保留官方链接、隐藏旧额度，并在命令输出的 `offers_to_review` 中列出原因。更新指纹前须重新核对额度和适用对象。其他来源的核对日期独立计算，超过七天列为待复查。明确截止的条目按北京时间报告日期筛选，具体计费切换时间以提供方为准。
+
+条款依据见 [GitHub Copilot 套餐](https://docs.github.com/en/copilot/get-started/plans)、[Gemini API 定价](https://aistudio.google.com/docs/pricing)、[Gemini API 可用地区](https://aistudio.google.com/docs/available-regions)、[Google 开发者权益说明](https://developers.google.com/profile/help/benefits?hl=en)和 [JetBrains 学生权益](https://www.jetbrains.com/academy/student-pack/)。
 
 `python3 -m assistant_cli.reset_replay --db "$scratch/reset.sqlite" --registry registry.json --posts posts.json` 回放经标注的公开帖子，输出变更预览及上下文缺口数。来源表按产品列出小写账号与角色，例如 `{"codex":{"fixtureofficial":"publisher","fixturereporter":"reporter"}}`。帖子列表包含 `url`、`parent`（根帖填 null）、`product`、`cycle`、`statement`、`summary`、`observed` 和 `expires`。可选 event_type 使用 global_reset 或 banked_credit，同一批次下分别判断。旧输入保留未分类状态。时间为 Unix 秒。产品支持 codex、gemini、antigravity。人工标注的语义支持 context、indirect、announcement、correction、withdrawal。可信采集端负责核对原帖作者、正文和回复链接。回放按产品和批次保留短摘要，补到父帖后再判断回复；发布者确认只表明公开声明。
 

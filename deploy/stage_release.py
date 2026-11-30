@@ -26,8 +26,23 @@ tar -xzf -
 sh deploy/check-stage.sh
 if [ "$3" = quota ]; then sh deploy/check-media-quota.sh; fi
 if [ "$2" = public ]; then
-    /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" run --public
+    /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" run --public > "$work/run.json"
+    cat "$work/run.json"
     /usr/bin/python3 -B -m assistant_cli.public_brief --state-dir "$work" health
+    /usr/bin/python3 -B - "$work" <<'PY'
+import json, sys
+from pathlib import Path
+from assistant_cli.public_brief import COPILOT_PLANS, OFFERS
+state = Path(sys.argv[1])
+body = (state / "latest.md").read_text()
+report = json.loads((state / "run.json").read_bytes())
+offer, = [o for o in OFFERS if o.url == COPILOT_PLANS]
+check, = [r for r in report["offer_source_checks"] if r["source"] == COPILOT_PLANS]
+assert check["status"] in ("matched", "changed", "unavailable")
+assert offer.url in body and (offer.benefit in body) == (check["status"] == "matched")
+assert len(body.encode()) <= 3760
+print("published offer document check:", check["status"])
+PY
     sh deploy/check-public-knowledge.sh
 fi
 cd "$base"

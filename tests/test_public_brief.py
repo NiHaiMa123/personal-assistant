@@ -65,6 +65,39 @@ class PublicBriefTests(unittest.TestCase):
                 brief.release_line(self.release | fields, self.now)
         self.assertIn("未见新的", brief.release_line(self.release, self.now + timedelta(days=8)))
 
+    def test_vendor_document_change_withdraws_old_limit_even_if_release_source_fails(self):
+        today = self.now.date()
+        same = brief.public_offers(today, lambda: brief.COPILOT_TERMS_DIGEST)
+        brief.collect(self.db, self.now, lambda: self.release, offers=same)
+        brief.publish(self.db, self.target, self.now)
+        self.assertIn("2,000 次代码补全", self.target.read_text(encoding="utf-8"))
+        changed = brief.public_offers(today, lambda: "different")
+        later = self.now + timedelta(minutes=1)
+        self.assertEqual(brief.collect(self.db, later, lambda: {}, offers=changed), "partial")
+        brief.publish(self.db, self.target, later)
+        text = self.target.read_text(encoding="utf-8")
+        self.assertIn("fiction-1", text)
+        self.assertIn("官方套餐文档已有变动", text)
+        self.assertNotIn("2,000 次代码补全", text)
+        brief.collect(self.db, self.now, lambda: self.release, offers=same)
+        brief.publish(self.db, self.target, later)
+        self.assertEqual(self.target.read_text(encoding="utf-8"), text)
+
+    def test_per_source_freshness_and_date_limited_price(self):
+        def unavailable():
+            raise TimeoutError()
+        later = self.now + timedelta(days=8)
+        offers = brief.public_offers(later.date(), lambda: brief.COPILOT_TERMS_DIGEST)
+        self.assertEqual([o.plan for o in offers if o.status(later.date()) == "current"], ["GitHub Copilot Free"])
+        text = brief.render(later, "fixture", brief.public_offers(later.date(), unavailable))
+        self.assertIn("本次未能读取官方套餐文档", text)
+        self.assertNotIn("2,000 次代码补全", text)
+        self.assertIn("待重新核验", text)
+        same_day = brief.render(self.now, "fixture")
+        self.assertIn("每百万输入 token 2 美元", same_day)
+        self.assertLess(same_day.index("每百万输入"), same_day.index("免费调用额度"))
+        self.assertNotIn("每百万输入 token 2 美元", brief.render(self.now + timedelta(days=1), "fixture"))
+
     def test_large_asset_inventory_is_bounded_and_excluded_from_the_report(self):
         release = self.release | {"assets": [{"name": "asset-metadata" * 26_000}]}
         stream = io.BytesIO(json.dumps(release).encode())

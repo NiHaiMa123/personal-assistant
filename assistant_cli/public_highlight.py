@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from .devin_canary import DevinEvidenceCLI
-from .public_brief import BEIJING, OFFERS, fetch_release, release_evidence
+from .public_brief import BEIJING, fetch_release, public_offers, release_evidence
 
 
 class PublicHighlightCLI(DevinEvidenceCLI):
@@ -23,9 +23,8 @@ class PublicHighlightCLI(DevinEvidenceCLI):
                              "date": published.astimezone(BEIJING).date().isoformat(), "source": url})
         except (ValueError, OSError, HTTPException):
             pass
-        for i, offer in enumerate(OFFERS, 2):
-            if timedelta(0) <= today - offer.checked <= timedelta(days=7) and (
-                    offer.ends is None or today <= offer.ends):
+        for i, offer in enumerate(public_offers(today), 2):
+            if offer.status(today) == "current":
                 rows.append({"id": i, "text": f"{offer.plan}：{offer.benefit}。{offer.conditions}。",
                              "region": offer.region, "deadline": str(offer.ends or "未核实"),
                              "date": offer.checked.isoformat(), "source": offer.url})
