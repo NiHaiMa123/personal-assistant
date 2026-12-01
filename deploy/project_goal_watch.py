@@ -48,6 +48,7 @@ def main():
         return run([*tmux, *parts], check=check)
     def send(command):
         mux("send-keys", "-t", target, "-l", command)
+        time.sleep(0.5)
         mux("send-keys", "-t", target, "Enter")
     launch = [str(args.binary), "--process-model", "in-process", "--model", "swe-2-1-max",
               "--permission-mode", "smart", "--respect-workspace-trust", "false", "--resume", args.session]
@@ -82,12 +83,17 @@ def main():
                 accepts_guidance = (ready or "❭ Guide Devin while it works" in footer) and "SWE-2.1 Max" in footer
                 running = "Goal running" in footer
                 state["state"] = "running" if running else "idle"
+                if "Approval required" in screen and "confirm" in footer:
+                    state["state"] = "waiting_permission"
+                    accepts_guidance = ready = False
+                elif not running and "❭ Guide Devin while it works" in footer:
+                    state["state"] = "processing"
                 if running:
                     activate = False
                 if activate and ready and not running:
                     send("/goal Continue the open deliveries in docs/devin-goal.md from the last committed checkpoint. Make the next concrete code change.")
                     activate = False
-                elif empty >= 2:
+                elif empty >= 2 and state["state"] != "waiting_permission":
                     state["state"] = "empty_replies"
                     # One bounded redirection per idle period, only at the normal editor.
                     # Never dismiss a permission prompt or resubmit a tool action.
@@ -97,7 +103,7 @@ def main():
                 elif running and (not last_message or now - last_message > 900):
                     state["state"] = "no_recent_activity"
                 inbox = root / "qq-inbox/requests.sqlite"
-                if accepts_guidance and running and inbox.exists():
+                if accepts_guidance and "Goal paused" not in footer and inbox.exists():
                     with sqlite3.connect(inbox.as_uri() + "?mode=ro", uri=True, timeout=2) as db:
                         row = db.execute("SELECT id FROM owner_request WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
                     if row and re.fullmatch("[0-9a-f]{32}", row[0]) and (row[0] != notified[0] or now - notified[1] >= 300):
