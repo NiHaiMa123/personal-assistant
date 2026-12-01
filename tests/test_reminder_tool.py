@@ -84,8 +84,11 @@ class ReminderToolTests(unittest.TestCase):
             {"action": "create", "title": "门口取快递", "due": 2000000000}, ensure_ascii=False)))
         self.assertEqual(created["status"], "ok")
         blocked = chat.tool(self.session, "reminders", '{"action":"list"}')
-        self.assertIn("私有待办标题不进入模型", blocked)
+        self.assertIn("[[qq-view-", blocked)
         self.assertNotIn("门口取快递", blocked)
+        self.assertNotIn("门口取快递", chat.render_local("another-session", blocked))
+        self.assertIn("门口取快递", chat.render_local(self.session, blocked))
+        self.assertNotIn("门口取快递", chat.render_local(self.session, blocked))
         done = json.loads(chat.tool(self.session, "reminders", json.dumps(
             {"action":"complete", "title":"门口取快递"}, ensure_ascii=False)))
         self.assertEqual(done["state"], "done")

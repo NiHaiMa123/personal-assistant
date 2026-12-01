@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import struct
 import socketserver
 import sqlite3
 import subprocess
@@ -85,6 +86,28 @@ class Conversation:
         self.inbox = os.environ.get("PA_GOAL_INBOX")
         self.agent_socket = os.environ.get("PA_OWNER_AGENT_SOCKET")
         self.task_db = os.environ.get("PA_TASK_DB", "/var/lib/pa-tasks/tasks.sqlite")
+        self.follow_db = os.environ.get("PA_FOLLOW_STATE")
+        self.local_views = {}
+        self.view_lock = threading.Lock()
+
+    def local_view(self, session, command):
+        token = uuid4().hex
+        with self.view_lock:
+            if len(self.local_views) >= 128:
+                del self.local_views[next(iter(self.local_views))]
+            self.local_views[token] = (session, command, time.monotonic() + 300)
+        return "在给本人的回复里原样放入此标记，QQ 会显示本地结果：" + "[[qq-view-" + token + "]]"
+
+    def render_local(self, session, answer):
+        def render(match):
+            token = match.group(1)
+            with self.view_lock:
+                view = self.local_views.get(token)
+                if not view or view[0] != session or time.monotonic() > view[2]:
+                    return "这次本地查询已过期。"
+                del self.local_views[token]
+            return reminder_echo.echo(self.task_db, view[1], int(time.time()))
+        return re.sub(r"\[\[qq-view-([0-9a-f]{32})\]\]", render, answer)
 
     def tool(self, session, name, text):
         if name == "progress":
@@ -110,7 +133,7 @@ class Conversation:
                 return "重置公告操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "follow":
             try:
-                return json.dumps(follow_tool.execute_paths(text, knowledge=self.public_db), ensure_ascii=False)
+                return json.dumps(follow_tool.execute_paths(text, state=self.follow_db, knowledge=self.public_db), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "关注操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "location":
@@ -133,8 +156,10 @@ class Conversation:
                         with closing(reminder_tool.connect_tasks(self.task_db)) as db:
                             return json.dumps(review(db, int(time.time())))
                     return "当前已接入待办复查，可以查询可提醒和待核对的数量。"
+                if not isinstance(requested, dict):
+                    raise ValueError("expected a JSON object")
                 if requested.get("action") in ("list", "preview", "unknown"):
-                    return "私有待办标题不进入模型。请本人直接在 QQ 发送“待办”“复查待办”或“未知回执”进行本地回显。"
+                    return self.local_view(session, requested["action"])
                 return json.dumps(reminder_tool.execute_path(self.task_db, session, text), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "提醒操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
@@ -174,7 +199,8 @@ class Conversation:
             if product or knowledge_answer.question(text):
                 context["verified_answer"] = self.tool(session, "lookup", text)
                 context["offline"] = offline
-            return exchange(self.agent_socket, {"session": session, "text": text, "context": context})
+            answer = exchange(self.agent_socket, {"session": session, "text": text, "context": context})
+            return self.render_local(session, answer)
         if session != self.session or time.monotonic() - self.touched >= 1800 or text in ("新对话", "清空本轮对话"):
             self.turns.clear()
             self.session = session
@@ -251,6 +277,11 @@ class Handler(socketserver.StreamRequestHandler):
                     or not isinstance(data["text"], str) or not data["text"].strip()):
                 return
             lock = self.server.turn_lock
+            # Only the bound QQ gateway may receive locally rendered private text.
+            creds = self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            if struct.unpack("3i", creds)[1] != self.server.gateway_uid:
+                self.wfile.write(b'{"reply":"gateway only"}\n')
+                return
             if self.server.conversation.agent_socket:
                 reply = self.server.conversation.reply(data["session"], data["text"])
             elif lock.acquire(timeout=2):
@@ -281,6 +312,8 @@ def main():
     if os.geteuid() == 0:
         parser.error("use the dedicated unprivileged model account")
     with socketserver.ThreadingUnixStreamServer(args.socket, Handler) as server:
+        import pwd
+        server.gateway_uid = pwd.getpwnam("pa-qq").pw_uid
         os.chmod(args.socket, 0o660)
         server.conversation = Conversation(args.binary, args.public_db)
         server.turn_lock = threading.Lock()

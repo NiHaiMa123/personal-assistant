@@ -47,7 +47,7 @@ def main():
         os.replace(f.name, workspace / ".assistant-provider")
         print(f"已选择 {text}，下一条消息生效。")
         return
-    if text is None and args.tool in ("lookup", "knowledge", "reset", "reminders", "project-message"):
+    if text is None and args.tool in ("lookup", "knowledge", "reset", "follow", "reminders", "project-message"):
         text = sys.stdin.buffer.read(6001).decode()
     print(exchange("/run/pa-qq-chat/chat.sock", {"tool": args.tool, "session": os.environ["PA_OWNER_SESSION"],
                                                   "text": text or ""}))

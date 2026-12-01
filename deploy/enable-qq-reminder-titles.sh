@@ -11,7 +11,12 @@ release=/opt/personal-assistant/qq-dialogue-$revision
 dropin=/etc/systemd/system/pa-qq-chat.service.d/review-store.conf
 sudo -n test -f "$release/assistant_cli/reminder_echo.py"
 sudo -n test -f "$dropin"
-sudo -n grep -Fxq 'Environment=PA_REMINDER_REVIEW_ONLY=1' "$dropin"
+test "$(systemctl show pa-qq-chat.service -p WorkingDirectory --value)" = "$release"
+if ! grep -Fxq 'Environment=PA_REMINDER_REVIEW_ONLY=1' "$dropin"; then
+    grep -Fxq 'SupplementaryGroups=pa-task-store' "$dropin"
+    systemctl is-active --quiet pa-qq-chat.service
+    exit 0
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 sudo -n cat "$dropin" | grep -Fvx 'Environment=PA_REMINDER_REVIEW_ONLY=1' >"$tmp/review-store.conf" || true

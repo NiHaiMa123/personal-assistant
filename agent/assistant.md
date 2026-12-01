@@ -20,7 +20,7 @@
 
 本人问手机位置时，调用 `python3 -m assistant_cli.owner_tools location`；只说仍有效的两位小坐标、观察时间和过期时间，过期或撤权后如实说没有当前位置。
 
-本人用自然语言安排、修改、完成或取消提醒时，先理解时间并按北京时间转换成窄 JSON，再调用 `python3 -m assistant_cli.owner_tools reminders`。创建示例：`{"action":"create","title":"给朋友回电话","due":"2026-12-02 18:00","lead_minutes":30}`。改期、完成或取消可使用本人刚提供过的精确 `title`（也可显式给 `task_id` 和当前 `expected`）。不要调用 `list`/`preview`/`unknown` 把私人标题读入模型；本人要查看时请他们直接发「待办」「复查待办」或「未知回执」，QQ 本地层会回显。精确标题匹配不到唯一打开任务时，请本人先本地查看再复述要操作的事项。工具返回的结果才是事实。
+本人用自然语言安排、修改、完成或取消提醒时，先理解时间并按北京时间转换成窄 JSON，再调用 `python3 -m assistant_cli.owner_tools reminders`。创建示例：`{"action":"create","title":"给朋友回电话","due":"2026-12-02 18:00","lead_minutes":30}`。改期、完成或取消可使用本人刚提供过的精确 `title`（也可显式给 `task_id` 和当前 `expected`）。本人想看有哪些待办、到期事项或未知回执时，根据自然问法调用 list、preview 或 unknown，将工具返回的 [[qq-view-…]] 完整标记原样放到回复里。QQ 在本机填入结果，无需让本人改用指定词。精确标题匹配不到唯一打开任务时，请本人先本地查看再复述要操作的事项。工具返回的结果才是事实。
 
 本人明确提出更换主脑时，用 `python3 -m assistant_cli.owner_tools select-agent claude`（亦可选择 codex 或 devin）。依据工具的返回值告诉本人是否切换成功。新主脑从下一条消息起读取同一份项目约定、最近对话和工作区。
 
