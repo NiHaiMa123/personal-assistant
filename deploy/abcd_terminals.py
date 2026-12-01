@@ -15,6 +15,8 @@ STATE = ROOT / "abcd-run"
 PUBLIC = Path("/var/lib/pa-abcd-alert")
 PROGRAM = ROOT / "cli-3000.15.14/bin/devin"
 WORK = "pa-abcd-worker.service"
+OBSERVED = Path("/var/lib/pa-abcd-dev/observed")
+CONTROL = Path("/var/lib/pa-abcd-dev/control")
 HOUR = 3600
 CODES = {"disk", "memory", "worker_stopped", "goal_stalled", "rate_limit", "service_failure",
          "provider_error", "monitor_unavailable", "deployment_blocked", "sync_failure"}
@@ -126,7 +128,7 @@ def snapshot():
     pane = screen("abcd")
     head = git("rev-parse", "HEAD")
     marker = line(STATE / "completion")
-    return dict(round=int(time.time()), free_mib=shutil.disk_usage(REPO).free // 1048576,
+    info = dict(round=int(time.time()), free_mib=shutil.disk_usage(REPO).free // 1048576,
                 avail_mib=mem["MemAvailable"] // 1024, total_mib=mem["MemTotal"] // 1024,
                 load=os.getloadavg(), cpu=os.cpu_count(), head=head, origin=git("rev-parse","origin/main"),
                 dirty=len(git("status","--porcelain").splitlines()),
@@ -141,6 +143,13 @@ def snapshot():
                 screen_digest=hashlib.sha256(pane.encode()).hexdigest()[:16],
                 completion=bool(marker and re.fullmatch("[0-9a-f]{40}", marker) and marker == head == git("rev-parse","origin/main")),
                 reason_codes=sorted(CODES))
+    if os.environ.get("PA_ISOLATED_REVIEW"):
+        report = get(OBSERVED / "worker.json", {})
+        for key in ("head","origin","dirty","goal_running","goal_paused","tool_events_in_view",
+                    "approval_wait","recent_commits","progress_evidence","screen_digest","completion"):
+            if key in report:
+                info[key] = report[key]
+    return info
 
 def fault(reason, info):
     if (STATE / "incident").exists():
@@ -149,6 +158,8 @@ def fault(reason, info):
 
 def publish_alert():
     incident = get(STATE / "incident")
+    if os.environ.get("PA_ISOLATED_REVIEW") and incident and not (CONTROL / "stop.json").exists():
+        put(CONTROL / "stop.json", incident)
     if not incident or (PUBLIC / "incident.json").exists():
         return
     # Only publish a stopped claim after systemd has reaped the entire worker unit.
@@ -163,7 +174,8 @@ def monitor():
     folder.mkdir(exist_ok=True)
     launch("hourly", folder, "swe-2-high", "accept-edits")
     for _ in range(60):
-        if (STATE / "incident").exists() or "goal running" in screen("abcd").lower():
+        if ((STATE / "incident").exists() or "goal running" in screen("abcd").lower()
+                or (os.environ.get("PA_ISOLATED_REVIEW") and (OBSERVED / "worker.json").exists())):
             break
         time.sleep(1)
     ready = time.monotonic()
@@ -189,10 +201,12 @@ def monitor():
             pending = (info, now)
             next_round += HOUR
         if now-ready > 120 and not (STATE / "finished").exists():
-            issue = line(STATE / "worker-issue")
+            isolated = bool(os.environ.get("PA_ISOLATED_REVIEW"))
+            report = get(OBSERVED / "worker.json", {}) if isolated else {}
+            issue = report.get("issue") or line(STATE / "worker-issue")
             if issue in CODES:
                 fault(issue, {"round":int(time.time())})
-            if run(["systemctl","is-active",WORK]).stdout.strip() in ("inactive","failed"):
+            if not report.get("completion") and run(["systemctl","is-active",WORK]).stdout.strip() in ("inactive","failed"):
                 fault("worker_stopped", {"round":int(time.time())})
         if pending:
             info, started = pending
