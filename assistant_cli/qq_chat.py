@@ -16,7 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -34,14 +34,7 @@ RATE_LIMITED = "SWE-2 暂时限流了，请稍后再发。"
 
 def project_context():
     """A bounded local observation; never read the developer transcript into chat."""
-    try:
-        snapshot = json.loads(Path("/run/pa-project-goal/status.json").read_bytes())
-        if 0 <= time.time() - snapshot["observed"] <= 90:
-            return {key: snapshot[key] for key in
-                    ("state", "observed", "commit", "dirty_files", "empty_replies", "last_tool") if key in snapshot}
-    except (OSError, KeyError, TypeError, ValueError):
-        pass
-    return {"state": "unavailable"}
+    return project_control.status()
 
 
 def public_reply(db, product, selection, offline):
@@ -124,6 +117,11 @@ class Conversation:
     def tool(self, session, name, text):
         if name == "progress":
             return json.dumps(project_context(), ensure_ascii=False)
+        if name == "project-control":
+            try:
+                return json.dumps(project_control.execute(text), ensure_ascii=False)
+            except ValueError as exc:
+                return "项目控制操作未执行：" + str(exc)
         if name == "ops":
             return ops_tool.reply(task_db=self.task_db, knowledge_db=self.public_db, inbox_db=self.inbox)
         if name == "brief":
@@ -148,6 +146,11 @@ class Conversation:
                 return json.dumps(follow_tool.execute_paths(text, state=self.follow_db, knowledge=self.public_db), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "关注操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
+        if name == "follow-delivery":
+            try:
+                return json.dumps(follow_delivery.execute_paths(text, state=self.follow_db, knowledge=self.public_db), ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                return "关注投递操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "location":
             path = os.environ.get("PA_LOCATION_DB")
             return location_tool.reply(path) if path else "手机位置还未接入。"
@@ -193,6 +196,11 @@ class Conversation:
             # Exact private reminder reads stop inside the local QQ chat service;
             # their titles never enter the native agent context.
             return reminder_echo.echo(self.task_db, reminder_command, int(time.time()))
+        control_command = project_control.exact_command(text)
+        if control_command == "status":
+            return project_control.describe(project_control.status())
+        if control_command in ("pause", "resume"):
+            return project_control.describe(project_control.request(control_command))
         if self.agent_socket:
             if len(text.encode()) > 6000:
                 return "这条消息太长，请分开发。"
