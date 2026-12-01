@@ -23,6 +23,7 @@ assistant_cli/knowledge_answer.py
 assistant_cli/knowledge_replay.py
 assistant_cli/knowledge_review.py
 assistant_cli/knowledge_terms.py
+assistant_cli/knowledge_tool.py
 assistant_cli/location_share.py
 assistant_cli/media_captions.py
 assistant_cli/phone_location.py
@@ -116,6 +117,7 @@ tests/test_daily_brief.py
 tests/test_devin_canary.py
 tests/test_dialogue_policy.py
 tests/test_knowledge_queue.py
+tests/test_knowledge_tool.py
 tests/test_knowledge_public.py
 tests/test_knowledge_replay.py
 tests/test_knowledge_review.py
