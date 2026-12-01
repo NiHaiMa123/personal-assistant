@@ -106,6 +106,7 @@ tests/test_knowledge_review.py
 tests/test_location_share.py
 tests/test_public_brief.py
 tests/test_public_highlight.py
+tests/test_project_requests.py
 tests/test_profile_review.py
 tests/test_qq_digest.py
 tests/test_qq_memory.py
