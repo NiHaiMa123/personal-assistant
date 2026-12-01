@@ -54,6 +54,7 @@ def main():
     launched = 0
     activate = False
     nudged = 0
+    notified = ("", 0)
     while True:
         now = int(time.time())
         state = {"observed": now, "state": "unavailable"}
@@ -78,6 +79,7 @@ def main():
                 footer = "\n".join(screen.strip().splitlines()[-5:])
                 ready = ("Ask Devin to build" in footer and "SWE-2.1 Max" in footer
                          and not re.search(r"confirm|allow once|permission required", footer, re.I))
+                accepts_guidance = (ready or "❭ Guide Devin while it works" in footer) and "SWE-2.1 Max" in footer
                 running = "Goal running" in footer
                 state["state"] = "running" if running else "idle"
                 if running:
@@ -89,11 +91,23 @@ def main():
                     state["state"] = "empty_replies"
                     # One bounded redirection per idle period, only at the normal editor.
                     # Never dismiss a permission prompt or resubmit a tool action.
-                    if running and ready and now - nudged >= 900 and now - last_message > 60:
+                    if running and accepts_guidance and now - nudged >= 900 and now - last_message > 60:
                         send("Work in one small step. Use a single targeted file edit or command now; resume the larger plan after committing that step.")
                         nudged = now
                 elif running and (not last_message or now - last_message > 900):
                     state["state"] = "no_recent_activity"
+                inbox = root / "qq-inbox/requests.sqlite"
+                if accepts_guidance and running and inbox.exists():
+                    with sqlite3.connect(inbox.as_uri() + "?mode=ro", uri=True, timeout=2) as db:
+                        row = db.execute("SELECT id FROM owner_request WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
+                    if row and re.fullmatch("[0-9a-f]{32}", row[0]) and (row[0] != notified[0] or now - notified[1] >= 300):
+                        # Send only a generated ID through the terminal. The original text
+                        # is data in the private inbox and cannot become terminal keystrokes.
+                        send("Owner QQ work order: run python3 -m assistant_cli.project_requests take " + row[0]
+                             + ". Handle this request in context now. Report a brief actual result on stdin to "
+                             + "python3 -m assistant_cli.project_requests finish " + row[0]
+                             + " (or failed with a reason), then continue your goal.")
+                        notified = (row[0], now)
             else:
                 state["state"] = "unexpected_program"
         except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
