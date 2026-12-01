@@ -13,7 +13,7 @@ def execute(db,knowledge,raw,now=None):
     if action=="pending":
         if set(data)-{"action","scope","topic"}: raise ValueError("pending accepts scope and topic")
         rows=release_followup.pending(db,knowledge,data.get("scope"),data.get("topic"),now)
-        return {"status":"pending","items":[{k:r[k] for k in ("product","tag","token","text")} for r in rows]}
+        return {"status":"pending","items":[{k:r[k] for k in ("product","tag","token","text","citations")} for r in rows]}
     need={"action","scope","topic","product"}
     if not need<=set(data) or set(data)-need-{"token","expires"}: raise ValueError("invalid follow fields")
     return release_followup.manage(db,knowledge,data["scope"],data["topic"],data["product"],action,now,

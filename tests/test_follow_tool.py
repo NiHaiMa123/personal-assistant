@@ -1,25 +1,64 @@
-import json,sqlite3,tempfile,unittest
+import json
+import sqlite3
+import tempfile
+import unittest
 from pathlib import Path
-from assistant_cli.follow_tool import execute
-from assistant_cli.knowledge_replay import init
-from assistant_cli.__main__ import connect
+
+from assistant_cli import knowledge_public, knowledge_queue, knowledge_replay
+from assistant_cli.follow_tool import execute_paths
+
 
 class FollowToolTests(unittest.TestCase):
- def test_follow_pending_seen_once_and_stale_token(self):
-  with tempfile.TemporaryDirectory() as d:
-   root=Path(d); db=connect(root/'state.sqlite'); kd=sqlite3.connect(root/'k.sqlite'); init(kd)
-   def call(x): return execute(db,kd,json.dumps(x),100)
-   base={"scope":"owner-c2c","topic":"主题","product":"gemini-cli"}
-   first=call(dict(action="follow",**base)); self.assertEqual(first["status"],"following")
-   self.assertEqual(call({"action":"pending","scope":"owner-c2c","topic":"主题"})["items"],[])
-   kd.execute("INSERT INTO knowledge_job(id,topic,version,token,lease_until,completed) VALUES(1,'x','x','t',0,1)")
-   kd.execute("INSERT INTO public_release_check VALUES(1,'v2','https://example.com',50)")
-   kd.execute("INSERT INTO public_release_track(product,job_id,tag) VALUES('gemini-cli',1,'v2')") if kd.execute("SELECT 1 FROM sqlite_schema WHERE name='public_release_track'").fetchone() else None
-   kd.commit()
-   db.close(); kd.close()
- def test_validation(self):
-  with tempfile.TemporaryDirectory() as d:
-   db=connect(Path(d)/'s.sqlite'); kd=sqlite3.connect(':memory:'); init(kd)
-   with self.assertRaises(ValueError): execute(db,kd,'{"action":"pending","raw":1}')
-   db.close(); kd.close()
-if __name__=='__main__': unittest.main()
+    def test_cross_session_correction_pending_display_and_token_bound_seen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state, knowledge = root/"state.sqlite", root/"knowledge.sqlite"
+            now = 100
+            pair = knowledge_public.RELEASE_PAIRS["gemini-cli"]
+
+            def row(tag):
+                return {"tag_name": tag, "html_url": f"https://github.com/google-gemini/gemini-cli/releases/tag/{tag}",
+                        "published_at": "1970-01-01T00:01:00Z", "draft": False, "prerelease": False}
+
+            def seed(eid, signal="missing_source"):
+                db = sqlite3.connect(knowledge); knowledge_replay.init(db)
+                knowledge_queue.enqueue(db, evidence_id=eid, topic=pair[0], version=pair[1], signal=signal, observed=10)
+                db.close()
+
+            def review(tag):
+                db = sqlite3.connect(knowledge); knowledge_replay.init(db)
+                result = knowledge_public.run_one(db, fetch=lambda: row(tag), product="gemini-cli", clock=lambda: now)
+                db.close()
+                self.assertEqual(result["status"], "confirmed")
+
+            seed("baseline"); review("v1")
+            base = {"scope":"owner-c2c", "topic":"助理项目", "product":"gemini-cli"}
+            followed = execute_paths(json.dumps({"action":"follow", **base}), state, knowledge, now)
+            self.assertEqual((followed["status"], followed["baseline"]), ("following", "v1"))
+
+            seed("release-correction", "official_update"); review("v2")
+            # A fresh state/knowledge connection is the cross-session QQ view.
+            pending = execute_paths(json.dumps({"action":"pending","scope":"owner-c2c","topic":"助理项目"}), state, knowledge, now)
+            self.assertEqual(len(pending["items"]), 1)
+            item = pending["items"][0]
+            self.assertEqual(item["tag"], "v2")
+            self.assertIn("上次看的是 v1", item["text"])
+            self.assertIn("https://github.com/google-gemini/gemini-cli/releases/tag/v2", item["citations"][0]["url"])
+
+            stale = execute_paths(json.dumps({"action":"seen", **base, "token":"0"*64}), state, knowledge, now)
+            self.assertEqual(stale["status"], "stale")
+            seen = execute_paths(json.dumps({"action":"seen", **base, "token":item["token"]}), state, knowledge, now)
+            self.assertEqual(seen["status"], "seen")
+            again = execute_paths(json.dumps({"action":"pending","scope":"owner-c2c","topic":"助理项目"}), state, knowledge, now)
+            self.assertEqual(again["items"], [])
+            replayed = execute_paths(json.dumps({"action":"seen", **base, "token":item["token"]}), state, knowledge, now)
+            self.assertEqual(replayed["status"], "stale")
+
+    def test_validation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(ValueError):
+                execute_paths('{"action":"pending","raw":1}', Path(folder)/"state", Path(folder)/"knowledge", 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
