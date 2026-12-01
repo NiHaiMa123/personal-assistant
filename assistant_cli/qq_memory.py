@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from .context import build_context
 from .backup import on_recovery_hold
 from .dialogue_policy import read_question
-from . import dev_session, knowledge_answer, knowledge_terms, profile_dialogue
+from . import dev_session, knowledge_answer, knowledge_terms, profile_dialogue, reminder_echo
 from .turn_preview import answer_text, prepare, previous_release_answer
 
 _UNAVAILABLE = "记忆暂时不可用，请稍后再试。"
@@ -39,7 +39,7 @@ class MemoryReplies:
     """Claim each inbound request once, even if a send has an ambiguous result."""
 
     def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None, profile_path=None,
-                 chat_socket=None, dev_socket=None):
+                 chat_socket=None, dev_socket=None, task_path=None):
         memory_path, receipt_path = Path(memory_path), Path(receipt_path)
         knowledge_path = Path(knowledge_path) if knowledge_path is not None else None
         profile_path = Path(profile_path) if profile_path is not None else None
@@ -49,6 +49,7 @@ class MemoryReplies:
         self.profile_path = profile_path
         self.chat_socket = chat_socket
         self.dev_socket = dev_socket
+        self.task_path = Path(task_path) if task_path is not None else None
         if profile_path is not None:
             if not self.session:
                 raise ValueError("profile commands require a dialogue session")
@@ -75,6 +76,7 @@ class MemoryReplies:
         if self.dev_socket and text:
             dev_candidate = text in dev_session.ENTER_COMMANDS or dev_session.dev_mode(self.dev_socket)
         profile_command = profile_dialogue.parse(text) if self.profile_path is not None else None
+        reminder_command = reminder_echo.parse(text) if self.task_path is not None else None
         if not match and not profile_command:
             if not self.session and not dev_candidate:
                 return None
@@ -89,7 +91,7 @@ class MemoryReplies:
                 intent = "recall_previous" if re.search("原来|之前是|上一版", text) else "recall_change"
             if dev_candidate:
                 intent = "dev"
-            if not selection and intent != "dev" and ((not product and intent not in _RECALL and intent != "greeting") or
+            if not selection and intent != "dev" and not reminder_command and ((not product and intent not in _RECALL and intent != "greeting") or
                     (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text))):
                 if self.chat_socket and text:
                     intent = "chat"
@@ -108,7 +110,7 @@ class MemoryReplies:
                                    (mid, now)).rowcount != 1:
                     return None
                 return self._answer(receipt, owner, mid, text, match, intent, follow, product, now,
-                                    profile_command, selection, dev_candidate)
+                                    profile_command, selection, dev_candidate, reminder_command)
         except sqlite3.Error:
             return None
 
@@ -147,8 +149,12 @@ class MemoryReplies:
                         (self._session_key(owner), now, mid))
         except (OSError, sqlite3.Error):
             return
-    def _answer(self, receipt, owner, mid, text, match, intent, follow, product, now, profile_command, selection, dev_candidate):
+    def _answer(self, receipt, owner, mid, text, match, intent, follow, product, now, profile_command, selection, dev_candidate, reminder_command):
         session_key = None
+        if reminder_command:
+            # Answer private task reads locally before either development or model chat.
+            receipt.commit()
+            return reminder_echo.echo(self.task_path, reminder_command, now)
         if dev_candidate:
             handled, dev_reply = self._dev(receipt, mid, text)
             if handled:
@@ -169,14 +175,15 @@ class MemoryReplies:
             # Profile decisions must not depend on the ordinary memory database.
             receipt.commit()
             return profile_dialogue.reply(self.profile_path, self.scope, session_key, profile_command)
+        if intent == "chat":
+            # The unified native-agent conversation does not depend on the memory store.
+            return self._chat(receipt, session_key, text)
         try:
             uri = self.path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
                 db.execute("BEGIN")
                 if on_recovery_hold(db):
                     return None
-                if intent == "chat":
-                    return self._chat(receipt, session_key, text)
                 if intent == "greeting":
                     return "你好。可以问我“日报时间？”，也可以发“日报”看今天的内容。"
                 if product or selection:
@@ -264,6 +271,7 @@ def main(argv=None):
     parser.add_argument("--knowledge-db", type=Path, help="read the last locally verified public release")
     parser.add_argument("--profile-db", type=Path, help="enable explicit owner decisions in an existing private profile store")
     parser.add_argument("--dev-socket", help="route owner development mode through the local persistent Devin controller")
+    parser.add_argument("--task-db", type=Path, help="read-only local reminder echo database")
     args = parser.parse_args(argv)
     for source in (args.memory, args.knowledge_db):
         if source and (source.resolve() == args.receipts.resolve()
@@ -278,7 +286,7 @@ def main(argv=None):
                 or not all(isinstance(v, str) for v in event.values())):
             raise ValueError("expected one local message event")
         bridge = MemoryReplies(args.memory, args.receipts, scope=args.scope, dialogue_session=args.dialogue_session,
-                               knowledge_path=args.knowledge_db, profile_path=args.profile_db, dev_socket=args.dev_socket)
+                               knowledge_path=args.knowledge_db, profile_path=args.profile_db, dev_socket=args.dev_socket, task_path=args.task_db)
         preview = bridge.reply(SimpleNamespace(**event), args.owner, int(time.time()))
     except (OSError, ValueError, sqlite3.Error) as exc:
         parser.exit(2, f"preview failed: {exc}\n")

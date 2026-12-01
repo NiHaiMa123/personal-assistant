@@ -36,6 +36,18 @@ The tool validates and stores tasks locally. Before changing or closing a task,
 the agent must list current tasks and use the returned current revision; stale
 revisions are rejected. Raw profile and memory rows are not part of this tool.
 
+## Local QQ reminder echo
+
+Exact owner phrases `待办`, `待办列表`, `复查待办` and `未知回执` are answered
+by the QQ gateway before the native agent. The gateway opens the shared task
+store read-only and may show titles, deadlines, IDs, revisions and unknown
+receipt states directly to the bound owner. Those titles do not enter the agent
+context. Natural creation, rescheduling, completion and cancellation still go
+to the native agent and its validated `owner_tools reminders` schema, so the
+operation capability is preserved. The release hook receives the fixed path
+`/var/lib/pa-tasks/tasks.sqlite` only when `enable-qq-chat` prepares a release;
+no production service is changed by committing this source.
+
 `pa-qq-task-remind.timer` is the production sending unit template. It uses the
 already bound owner QQ channel, claims each task after re-reading its revision,
 and records provider acceptance as delivery acceptance only. An exception or

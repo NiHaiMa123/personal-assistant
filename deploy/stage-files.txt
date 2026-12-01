@@ -42,6 +42,7 @@ assistant_cli/project_requests.py
 assistant_cli/release_followup.py
 assistant_cli/reminder_tool.py
 assistant_cli/reminder_delivery.py
+assistant_cli/reminder_echo.py
 assistant_cli/reset_replay.py
 assistant_cli/reset_sources.py
 assistant_cli/reset_tool.py
@@ -139,6 +140,7 @@ tests/test_qq_memory.py
 tests/test_reset_replay.py
 tests/test_reset_tool.py
 tests/test_reminder_tool.py
+tests/test_reminder_echo.py
 tests/test_review_preview.py
 tests/test_swe_gate.py
 tests/test_tasks.py

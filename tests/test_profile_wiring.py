@@ -27,12 +27,13 @@ class ProfileWiringTests(unittest.TestCase):
             entry = root/"entry.py"
             out = root/"out.py"
             entry.write_text(ENTRY)
-            prepare(entry, root/"release", out, chat=True, profile=True)
+            prepare(entry, root/"release", out, chat=True, profile=True, tasks=True)
             tree = ast.parse(out.read_text())
             call, = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "MemoryReplies"]
             values = {kw.arg: kw.value.value for kw in call.keywords}
             self.assertEqual(values["chat_socket"], "/run/pa-qq-chat/chat.sock")
             self.assertEqual(values["profile_path"], "/var/lib/pa-qq-memory/profile.sqlite3")
+            self.assertEqual(values["task_path"], "/var/lib/pa-tasks/tasks.sqlite")
 
     def test_string_paths_enable_local_owner_profile_review(self):
         with tempfile.TemporaryDirectory() as folder:
