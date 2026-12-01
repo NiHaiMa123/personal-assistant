@@ -28,16 +28,13 @@ host privileges, report the precise failing step and persist an issue to the mon
 For a blocking fault write one code to ../abcd-run/worker-issue (deployment_blocked, provider_error,
 rate_limit, sync_failure). Only after verifying all four deliveries, update docs/progress.md, commit and
 push, then write the final full commit SHA to ../abcd-run/completion and finish the goal."""
-REVIEW = """You are the independent hourly VPS health reviewer (SWE-2 High). Review snapshot.json,
-the worker tmux window and repository progress if needed. No changes to code, services, or Git.
-Check equipment, disk, memory, service health, worker activity, recent tool progress, Git and the A-D
-oneshot evidence. Read-only investigation of ambiguous symptoms is expected. A routine tool retry or
-short pause alone is not a fault. For a genuine issue select a reason from the list in snapshot.json.
-For completion verify all A-D are evidenced in committed progress, pushed and deployed, and the worker
-has finished; otherwise keep watching or flag a genuine stall. If an incident is already latched,
-continue observing without restarting the worker. Write verdict.json in your current directory with JSON
-fields round (copy exact value from snapshot), state (healthy, fault or complete), reason (code if fault).
-Keep this interactive session open; the supervisor will ask again in an hour."""
+REVIEW = """You are the independent hourly VPS health reviewer (SWE-2 High). Evaluate the measured snapshot
+supplied in this message directly, without tools. Compare device health, service states, the worker
+terminal and tracked progress with the previous round. An unchanged commit alone is not a fault.
+For a genuine issue choose a reason from reason_codes. Complete only if completion is true, the goal
+has finished, and the committed progress supports deployed A-D. Keep observing after a latched fault.
+Respond with one line containing four space-separated words: PA_REVIEW, the numeric round from the data,
+the state (healthy/fault/complete), then the reason (none or one code). Wait here for the next hour."""
 
 def run(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True, timeout=25, **kwargs)
@@ -111,6 +108,11 @@ def snapshot():
                 worker=run(["systemctl","is-active",WORK]).stdout.strip(),
                 qq=run(["systemctl","is-active","pa-qq.service"]).stdout.strip(),
                 goal_running="goal running" in pane.lower(), goal_paused="goal paused" in pane.lower(),
+                tool_events_in_view=sum(l.lstrip().startswith("✓") for l in pane.splitlines()),
+                approval_wait="↵ confirm" in pane[-1200:] and "Deny" in pane[-1200:],
+                worker_cpu=run(["systemctl","show",WORK,"-p","CPUUsageNSec","--value"]).stdout.strip(),
+                recent_commits=git("log","-4","--format=%h %s")[:520],
+                progress_evidence=git("log","-1","-p","--format=","--","docs/progress.md")[-2600:] if marker else "",
                 screen_digest=hashlib.sha256(pane.encode()).hexdigest()[:16],
                 completion=bool(marker and re.fullmatch("[0-9a-f]{40}", marker) and marker == head == git("rev-parse","origin/main")),
                 reason_codes=sorted(CODES))
@@ -151,14 +153,14 @@ def monitor():
         if now >= next_round:
             info = snapshot()
             previous = get(folder / "snapshot.json", {})
-            info["previous"] = {k: previous.get(k) for k in ("round","head","dirty","screen_digest")}
+            info["previous"] = {k: previous.get(k) for k in ("round","head","dirty","screen_digest","worker_cpu")}
             info["incident"] = get(STATE / "incident")
             put(folder / "snapshot.json", info)
             for condition, reason in [(info["free_mib"] < 512, "disk"), (info["avail_mib"] < 80, "memory"),
                                       (info["qq"] != "active", "service_failure")]:
                 if condition:
                     fault(reason, info)
-            send("hourly", " ".join(REVIEW.split()) + " Inspect round " + str(info["round"]) + " now.")
+            send("hourly", " ".join(REVIEW.split()) + " Snapshot: " + json.dumps(info,ensure_ascii=False))
             pending = (info, now)
             next_round += HOUR
         if now-ready > 120 and not (STATE / "finished").exists():
@@ -169,7 +171,12 @@ def monitor():
                 fault("worker_stopped", {"round":int(time.time())})
         if pending:
             info, started = pending
-            answer = get(folder / "verdict.json", {})
+            answer = {}
+            pattern = rf"(?m)^\s*PA_REVIEW {info['round']} (healthy|fault|complete) ([a-z_]+)\s*$"
+            match = re.search(pattern, screen("hourly"))
+            if match:
+                answer = {"round":info["round"],"state":match[1],"reason":match[2]}
+                put(folder / "verdict.json", answer)
             if isinstance(answer, dict) and answer.get("round") == info["round"]:
                 state, reason = answer.get("state"), answer.get("reason")
                 if state == "healthy":
