@@ -13,7 +13,7 @@ RuntimeDirectory=pa-owner-agent
 RuntimeDirectoryMode=0750
 WorkingDirectory=@CODE@
 Environment=HOME=/var/lib/pa-owner-agent LANG=C.UTF-8
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/opt/pa-owner-tools/bin:/usr/local/bin:/usr/bin:/bin
 LoadCredential=devin-login:/var/lib/pa-brain/.local/share/devin/credentials.toml
 BindReadOnlyPaths=@VENDOR@:/run/pa-owner-agent/vendor
 ExecStart=/usr/bin/python3 -B -m assistant_cli.agent_runtime --state /var/lib/pa-owner-agent

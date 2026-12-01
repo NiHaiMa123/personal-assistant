@@ -192,7 +192,9 @@ class Handler(socketserver.StreamRequestHandler):
                     or not isinstance(data["text"], str) or not data["text"].strip()):
                 return
             lock = self.server.turn_lock
-            if lock.acquire(timeout=2):
+            if self.server.conversation.agent_socket:
+                reply = self.server.conversation.reply(data["session"], data["text"])
+            elif lock.acquire(timeout=2):
                 try:
                     reply = self.server.conversation.reply(data["session"], data["text"])
                 finally:

@@ -43,7 +43,7 @@ def invoke(workspace, session, prompt):
         if name == "devin":
             source = tmp / "prompt"
             source.write_text(prompt, encoding="utf-8")
-            args = ["--process-model", "in-process", *model, "--permission-mode", "accept-edits",
+            args = ["--process-model", "in-process", *model, "--permission-mode", "smart",
                     "--respect-workspace-trust", "false", "--prompt-file", str(source), "--print"]
             env.update(XDG_DATA_HOME=str(tmp / "data"), XDG_STATE_HOME=str(tmp / "state"),
                        XDG_CACHE_HOME=str(tmp / "cache"))
