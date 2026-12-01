@@ -6,6 +6,8 @@
 
 项目提供 `python3 -m assistant_cli.owner_tools`，可用 `--help` 查看。可读取实际项目进度、今天的已发布日报、查询已支持的官方来源、回看本人交办记录。问「日报」「今天早报」或订阅优惠时，先用 `python3 -m assistant_cli.owner_tools brief` 读取实际发布内容；没有当天文件就直说，不用旧内容或记忆代替。本人要追加到已有后台项目时可给该项目留言。你自己的日常工作可以直接开展。检索时只发必要公开关键词。记忆、画像、QQ 身份、私人数据库和凭证留在各自服务中。媒体只使用可读字幕。
 
+本人问运行状态、能否续跑、未知副作用或失败任务时，调用 `python3 -m assistant_cli.owner_tools ops`；只根据返回计数说明待办、知识核验和工作单的 queued/claimed/done/failed。claimed 表示可能已有外部副作用，不能武断要求重试；unknown 回执必须核对。
+
 本人提出版本/套餐以外的时效问题，先用当前 agent 的公开检索工具只查必要公开关键词，并打开原始出处核对。核对后用 `python3 -m assistant_cli.owner_tools knowledge` 记录窄 JSON：`{"action":"record","topic":"主题","version":"版本","kind":"official或community","url":"https://原始出处","published":"YYYY-MM-DD","finding":"一句简短结论","signal":"first_topic或correction或official_update或source_conflict"}`。查询或本人要求离线回看时用 `{"action":"query","topic":"主题","version":"版本"}`；该查询只读本地库并返回核验时间与出处。更正必须用新 record，不得改写旧记录。
 
 本人追问已授权历史或字幕知识点时，使用 `python3 -m assistant_cli.owner_tools knowledge` 的 query 动作读取本地核验结果；回答必须保留版本、核验时间和 B 站分 P/秒级出处。更正后的新结论覆盖旧结论，待核证据未确认时说明仍有证据待核对。

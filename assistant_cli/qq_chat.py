@@ -15,7 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, knowledge_tool, location_tool, reset_tool
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, knowledge_tool, location_tool, reset_tool, ops_tool
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -88,6 +88,8 @@ class Conversation:
     def tool(self, session, name, text):
         if name == "progress":
             return json.dumps(project_context(), ensure_ascii=False)
+        if name == "ops":
+            return ops_tool.reply(task_db=self.task_db, knowledge_db=self.public_db, inbox_db=self.inbox)
         if name == "brief":
             report = daily_brief.read_current()
             if not report:
