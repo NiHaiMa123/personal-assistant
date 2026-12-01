@@ -92,13 +92,20 @@ class Runtime:
     def __init__(self, state):
         self.state = state
         self.wake = threading.Event()
+        self.stopped = threading.Event()
         with closing(self.db()) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS turn(id INTEGER PRIMARY KEY, session TEXT NOT NULL,
                 message TEXT NOT NULL, context TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,
                 created INTEGER NOT NULL)""")
             db.execute("""UPDATE turn SET state='done',answer='服务在执行中重启，结果待核对。'
                 WHERE state='working'""")
-        threading.Thread(target=self.work, daemon=True).start()
+        self.worker = threading.Thread(target=self.work, daemon=True)
+        self.worker.start()
+
+    def close(self):
+        self.stopped.set()
+        self.wake.set()
+        self.worker.join(timeout=3)
 
     def db(self):
         db = sqlite3.connect(self.state / "turns.sqlite", timeout=5)
@@ -124,7 +131,7 @@ class Runtime:
         return ("我还在处理这条消息。" if row["state"] == "working" else "已收到，会接着上一条处理。") + "可以在这里继续追问。"
 
     def work(self):
-        while True:
+        while not self.stopped.is_set():
             with closing(self.db()) as db, db:
                 row = db.execute("SELECT * FROM turn WHERE state='queued' ORDER BY id LIMIT 1").fetchone()
                 if row:
