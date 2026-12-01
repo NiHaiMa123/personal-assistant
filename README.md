@@ -35,7 +35,7 @@ Python 3.11+，标准库，不联网、不调用模型、不发 QQ。已有 VPS 
 
 ## 开发进度
 
-[需求清单与实际验收进度](docs/progress.md)（开发分支）。
+[需求清单与实际验收进度](docs/progress.md)（main）。
 
 ## VPS 隔离验收
 

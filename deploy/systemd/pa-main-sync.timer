@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry GitHub main synchronization and receive upstream commits
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=2min
+AccuracySec=5s
+Unit=pa-main-sync.service
+
+[Install]
+WantedBy=timers.target

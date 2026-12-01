@@ -1,0 +1,9 @@
+[Unit]
+Description=Push a completed personal-assistant main commit
+
+[Path]
+PathChanged=@ROOT@/repo/.git/refs/heads/main
+Unit=pa-main-sync.service
+
+[Install]
+WantedBy=multi-user.target

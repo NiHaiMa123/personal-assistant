@@ -6,6 +6,7 @@ PartOf=@TERMINAL@
 
 [Service]
 User=pa-brain
+Environment=PA_PROJECT_PERMISSION_MODE=dangerous
 WorkingDirectory=@ROOT@/repo
 ExecStart=/usr/bin/python3 -B /usr/local/lib/pa-project-goal/watch.py @ROOT@ @SESSION@ @BINARY@ /run/pa-project-goal/status.json
 Restart=on-failure

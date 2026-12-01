@@ -1,0 +1,18 @@
+[Unit]
+Description=Synchronize committed personal-assistant main with GitHub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=pa-brain
+WorkingDirectory=@ROOT@/repo
+Environment=HOME=/var/lib/pa-brain
+ExecStart=/bin/sh /usr/local/lib/pa-project-goal/sync-main.sh
+ProtectSystem=strict
+ReadWritePaths=@ROOT@/repo
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+TimeoutStartSec=90
+UMask=0077

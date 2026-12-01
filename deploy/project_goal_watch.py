@@ -99,7 +99,8 @@ def main():
         time.sleep(0.5)
         mux("send-keys", "-t", target, "Enter")
     launch = [str(args.binary), "--process-model", "in-process", "--model", "swe-2-1-max",
-              "--permission-mode", "smart", "--respect-workspace-trust", "false", "--resume", args.session]
+              "--permission-mode", os.environ.get("PA_PROJECT_PERMISSION_MODE", "smart"),
+              "--respect-workspace-trust", "false", "--resume", args.session]
     launched = 0
     activate = False
     nudged = 0
