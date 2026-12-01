@@ -20,30 +20,45 @@ ROOT = Path(__file__).resolve().parents[1]
 SOCKET = "/run/pa-owner-agent/agent.sock"
 
 
-def config():
-    override = Path("/etc/pa-owner-agent/brain.toml")
-    path = override if override.exists() else ROOT / "agent/brain.toml"
-    with path.open("rb") as stream:
+def config(workspace=None, selected=None):
+    with (ROOT / "agent/brain.toml").open("rb") as stream:
         doc = tomllib.load(stream)
+    override = Path("/etc/pa-owner-agent/brain.toml")
+    if override.exists():
+        with override.open("rb") as stream:
+            settings = tomllib.load(stream)
+        for key, value in settings.items():
+            if key in ("claude", "codex", "devin"):
+                doc[key].update(value)
+            elif key == "provider":
+                doc[key] = value
     name = doc["provider"]
+    if workspace is not None and (workspace / ".assistant-provider").is_file():
+        name = (workspace / ".assistant-provider").read_text().strip()
+    if selected:
+        name = selected
     if name not in ("devin", "claude", "codex"):
         raise ValueError("unknown agent provider")
     return name, doc[name]
 
 
 def invoke(workspace, session, prompt):
-    name, options = config()
+    name, options = config(workspace)
     binary = shutil.which(options["binary"])
     if not binary:
         return f"VPS 上尚未配置可运行的 {name} CLI。"
-    env = dict(os.environ, PA_OWNER_SESSION=session, PYTHONPATH=str(ROOT))
+    env = dict(os.environ, PA_OWNER_SESSION=session, PA_AGENT_WORKSPACE=str(workspace), PYTHONPATH=str(ROOT))
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         model = ["--model", options["model"]] if options.get("model") else []
         if name == "devin":
             source = tmp / "prompt"
             source.write_text(prompt, encoding="utf-8")
-            args = ["--process-model", "in-process", *model, "--permission-mode", "smart",
+            permissions = tmp / "permissions.json"
+            permissions.write_text(json.dumps({"permissions": {"deny": [
+                "Read(/run/credentials/**)", "Read(**/credentials.toml)", "Read(**/auth.json)",
+                "Read(**/turns.sqlite*)"]}}), encoding="utf-8")
+            args = ["--process-model", "in-process", *model, "--config", str(permissions), "--permission-mode", "smart",
                     "--respect-workspace-trust", "false", "--prompt-file", str(source), "--print"]
             env.update(XDG_DATA_HOME=str(tmp / "data"), XDG_STATE_HOME=str(tmp / "state"),
                        XDG_CACHE_HOME=str(tmp / "cache"))
@@ -51,8 +66,10 @@ def invoke(workspace, session, prompt):
             login.parent.mkdir(parents=True)
             login.symlink_to(Path(env["CREDENTIALS_DIRECTORY"]) / "devin-login")
         elif name == "claude":
+            env.pop("CREDENTIALS_DIRECTORY", None)
             args = ["--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "acceptEdits", *model]
         else:
+            env.pop("CREDENTIALS_DIRECTORY", None)
             args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "workspace-write",
                     *model, "--output-last-message", str(tmp / "answer"), "-"]
         with subprocess.Popen([binary, *args], cwd=workspace, env=env, stdin=subprocess.PIPE,
