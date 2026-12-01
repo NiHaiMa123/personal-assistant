@@ -56,5 +56,5 @@ if [ "${2:-}" = model-only ]; then
 fi
 (cd "$release" && sudo -n -u pa-qq /usr/bin/python3 -B -m deploy.qq_chat_probe)
 sudo -n systemctl enable pa-qq-chat.service
-sh deploy/enable-qq-dialogue.sh "$revision" --chat
+sh deploy/enable-qq-dialogue.sh "$revision" --chat --profile
 changed=no

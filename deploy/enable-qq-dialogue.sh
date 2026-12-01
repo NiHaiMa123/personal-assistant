@@ -18,6 +18,10 @@ backup=$base/qq-bot.before-$before.py
 python3 -B deploy/prepare_qq_entry.py "$entry" "$release" "$tmp/entry.py" "$@"
 sudo -n install -d -o root -g root -m 0755 "$release" "$release/assistant_cli"
 sudo -n install -o root -g root -m 0644 assistant_cli/*.py "$release/assistant_cli/"
+case " $* " in *" --profile "*)
+    sudo -n install -d -o pa-qq -g pa-qq -m 0700 /var/lib/pa-qq-memory
+    (cd / && sudo -n -u pa-qq env PYTHONPATH="$release" /usr/bin/python3 -B -c 'from assistant_cli.__main__ import connect; connect("/var/lib/pa-qq-memory/profile.sqlite3").close()') ;;
+esac
 # Load the actual release under the same Unix account without touching live state.
 (cd / && sudo -n -u pa-qq env PYTHONPATH="$release" /usr/bin/python3 -B -c 'from assistant_cli.qq_memory import MemoryReplies')
 test "$(sha256sum "$entry" | cut -d' ' -f1)" = "$before"

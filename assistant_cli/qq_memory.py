@@ -40,6 +40,9 @@ class MemoryReplies:
 
     def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None, profile_path=None,
                  chat_socket=None, dev_socket=None):
+        memory_path, receipt_path = Path(memory_path), Path(receipt_path)
+        knowledge_path = Path(knowledge_path) if knowledge_path is not None else None
+        profile_path = Path(profile_path) if profile_path is not None else None
         self.path, self.receipts, self.scope = memory_path, receipt_path, scope
         self.session = dialogue_session
         self.knowledge_path = knowledge_path
@@ -161,6 +164,11 @@ class MemoryReplies:
             previous = receipt.execute("""SELECT record_id,fingerprint FROM qq_memory_focus
                 WHERE session_key=? AND touched<=?""", (session_key, now)).fetchone()
             receipt.execute("DELETE FROM qq_memory_focus WHERE session_key=? AND touched<=?", (session_key, now))
+        if profile_command:
+            # Reserve the message durably before changing the separate profile store.
+            # Profile decisions must not depend on the ordinary memory database.
+            receipt.commit()
+            return profile_dialogue.reply(self.profile_path, self.scope, session_key, profile_command)
         try:
             uri = self.path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
@@ -171,11 +179,6 @@ class MemoryReplies:
                     return self._chat(receipt, session_key, text)
                 if intent == "greeting":
                     return "你好。可以问我“日报时间？”，也可以发“日报”看今天的内容。"
-                if profile_command:
-                    # Reserve the message durably before changing the separate
-                    # profile store. A crash must not replay an old proposal.
-                    receipt.commit()
-                    return profile_dialogue.reply(self.profile_path, self.scope, session_key, profile_command)
                 if product or selection:
                     return self._public_record(product, now, selection)
                 db.row_factory = sqlite3.Row
