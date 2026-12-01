@@ -110,6 +110,7 @@ docs/recovery.md
 docs/swe-cost-guard.md
 docs/task-followups.md
 tests/test_backup.py
+tests/test_authorized_knowledge_echo.py
 tests/test_caption_review.py
 tests/test_context.py
 tests/test_conversation_evidence.py

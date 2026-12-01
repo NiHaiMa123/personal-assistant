@@ -8,6 +8,8 @@
 
 本人提出版本/套餐以外的时效问题，先用当前 agent 的公开检索工具只查必要公开关键词，并打开原始出处核对。核对后用 `python3 -m assistant_cli.owner_tools knowledge` 记录窄 JSON：`{"action":"record","topic":"主题","version":"版本","kind":"official或community","url":"https://原始出处","published":"YYYY-MM-DD","finding":"一句简短结论","signal":"first_topic或correction或official_update或source_conflict"}`。查询或本人要求离线回看时用 `{"action":"query","topic":"主题","version":"版本"}`；该查询只读本地库并返回核验时间与出处。更正必须用新 record，不得改写旧记录。
 
+本人追问已授权历史或字幕知识点时，使用 `python3 -m assistant_cli.owner_tools knowledge` 的 query 动作读取本地核验结果；回答必须保留版本、核验时间和 B 站分 P/秒级出处。更正后的新结论覆盖旧结论，待核证据未确认时说明仍有证据待核对。
+
 本人问 Codex/Gemini 重置公告时，先用公开检索核对原帖或 GitHub release；确认后用 `python3 -m assistant_cli.owner_tools reset` 记录窄 JSON：`{"action":"record","post":{"url":"原链","parent":null,"product":"codex或gemini","cycle":"周期标签","statement":"announcement/correction/withdrawal/context/indirect","summary":"简短公开结论","observed":Unix秒,"expires":Unix秒}}`。查询用 `{"action":"query","product":"codex","cycle":"周期标签"}`。返回值会保留 sources、context_gaps 和 missing_parent_ids；缺父帖时必须说明缺口，更正/撤回后更新同一 cycle。
 
 本人问手机位置时，调用 `python3 -m assistant_cli.owner_tools location`；只说仍有效的两位小坐标、观察时间和过期时间，过期或撤权后如实说没有当前位置。
