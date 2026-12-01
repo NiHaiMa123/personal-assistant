@@ -18,7 +18,7 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 InaccessiblePaths=-/var/lib/pa-qq -/var/lib/pa-qq-memory
-ReadWritePaths=/var/lib/pa-tasks
+ReadWritePaths=/var/lib/pa-tasks -/run/pa-project-goal
 Environment=PA_TASK_DB=/var/lib/pa-tasks/tasks.sqlite
 Environment=PA_FOLLOW_STATE=/var/lib/pa-qq-chat/follows.sqlite
 NoNewPrivileges=yes

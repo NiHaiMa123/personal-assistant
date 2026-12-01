@@ -39,6 +39,7 @@ assistant_cli/queue_recovery.py
 assistant_cli/qq_memory.py
 assistant_cli/qq_chat.py
 assistant_cli/project_requests.py
+assistant_cli/project_control.py
 assistant_cli/release_followup.py
 assistant_cli/reminder_tool.py
 assistant_cli/reminder_delivery.py
@@ -71,6 +72,7 @@ deploy/qq_digest.py
 deploy/qq_task_remind.py
 deploy/qq_dialogue_oneshot.py
 deploy/devin_session_oneshot.py
+deploy/project_control_oneshot.py
 deploy/enable-qq-dialogue.sh
 deploy/enable-qq-chat.sh
 deploy/enable-qq-devin.sh
@@ -80,6 +82,8 @@ deploy/enable-qq-reminder-titles.sh
 deploy/enable-review-store.sh
 deploy/qq_chat_probe.py
 deploy/systemd/pa-qq-devin.service
+deploy/project_goal_watch.py
+deploy/systemd/pa-project-goal.service.in
 deploy/systemd/pa-qq-chat.service
 deploy/systemd/pa-qq-knowledge-review.service
 deploy/prepare_qq_entry.py
@@ -135,6 +139,7 @@ tests/test_location_tool.py
 tests/test_public_brief.py
 tests/test_public_highlight.py
 tests/test_project_requests.py
+tests/test_project_control.py
 tests/test_profile_wiring.py
 tests/test_profile_review.py
 tests/test_qq_digest.py
