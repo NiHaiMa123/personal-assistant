@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing, contextmanager
 import json
+from pathlib import Path
 import re
 import time
 
@@ -163,6 +164,7 @@ def reconcile(db, *, task_id, revision, outcome, reference, now):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Local task reminder previews; never sends messages.")
+    p.add_argument("--db", type=Path)
     cmd = p.add_subparsers(dest="command", required=True)
     put = cmd.add_parser("set")
     put.add_argument("task_id")
@@ -187,7 +189,7 @@ def main(argv=None):
     args = vars(p.parse_args(argv))
     action = args.pop("command")
     try:
-        with closing(connect(state_path())) as db:
+        with closing(connect(args.pop("db") or state_path())) as db:
             init(db)
             now = int(time.time())
             if action == "set":

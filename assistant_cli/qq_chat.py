@@ -15,7 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -83,6 +83,7 @@ class Conversation:
         self.touched = 0
         self.inbox = os.environ.get("PA_GOAL_INBOX")
         self.agent_socket = os.environ.get("PA_OWNER_AGENT_SOCKET")
+        self.task_db = os.environ.get("PA_TASK_DB", "/var/lib/pa-tasks/tasks.sqlite")
 
     def tool(self, session, name, text):
         if name == "progress":
@@ -99,6 +100,11 @@ class Conversation:
             for row in rows:
                 row["result"] = dev_session.redact(row["result"], 1200)
             return json.dumps(rows, ensure_ascii=False)
+        if name == "reminders":
+            try:
+                return json.dumps(reminder_tool.execute_path(self.task_db, session, text), ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                return "提醒操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "project-message" and self.inbox and 0 < len(text) <= 1800 and not dev_session.contains_secret(text):
             ident = project_requests.submit(self.inbox, session, text, text)
             return "已排队，工作单编号 " + ident[:8]

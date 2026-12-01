@@ -1,0 +1,23 @@
+[Unit]
+Description=Send due personal reminders to the bound QQ owner
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/pa-qq/owner
+ConditionPathExists=/etc/pa-qq/credentials.json
+
+[Service]
+Type=oneshot
+User=pa-qq
+Group=pa-qq
+WorkingDirectory=/opt/personal-assistant/cli
+Environment=PYTHONPATH=/opt/personal-assistant/cli
+LoadCredential=config:/etc/pa-qq/credentials.json
+ExecStart=/opt/personal-assistant/qq-venv/bin/python -B -m deploy.qq_task_remind
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pa-tasks
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=45s
+UMask=0007
+MemoryMax=128M

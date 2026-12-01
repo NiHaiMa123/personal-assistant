@@ -4,6 +4,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from pathlib import Path
 import time
 
 from .__main__ import connect, state_path
@@ -37,9 +38,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Emit a JSON aggregate of review preview state."
     )
-    parser.parse_args(argv)
+    parser.add_argument("--db", type=Path)
+    args = parser.parse_args(argv)
     try:
-        db = connect(state_path())
+        db = connect(args.db or state_path())
         try:
             init(db)
             aggregate = review(db, int(time.time()))

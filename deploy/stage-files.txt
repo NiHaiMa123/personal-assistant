@@ -36,6 +36,8 @@ assistant_cli/qq_memory.py
 assistant_cli/qq_chat.py
 assistant_cli/project_requests.py
 assistant_cli/release_followup.py
+assistant_cli/reminder_tool.py
+assistant_cli/reminder_delivery.py
 assistant_cli/reset_replay.py
 assistant_cli/reset_sources.py
 assistant_cli/review_preview.py
@@ -59,6 +61,7 @@ deploy/digest_reconcile.py
 deploy/dialogue_samples.py
 deploy/offhost_restore.py
 deploy/qq_digest.py
+deploy/qq_task_remind.py
 deploy/qq_dialogue_oneshot.py
 deploy/devin_session_oneshot.py
 deploy/enable-qq-dialogue.sh
@@ -89,7 +92,9 @@ deploy/systemd/pa-public-brief.timer
 deploy/systemd/pa-qq-digest-send.service
 deploy/systemd/pa-qq-publish.service.d/daily-send.conf
 deploy/systemd/pa-qq-publish.service
+deploy/systemd/pa-qq-task-remind.service
 deploy/systemd/pa-task-review.service
+deploy/systemd/pa-qq-task-remind.timer
 deploy/systemd/pa-task-review.timer
 docs/architecture.md
 docs/devin-cli-canary.md
@@ -120,6 +125,7 @@ tests/test_profile_review.py
 tests/test_qq_digest.py
 tests/test_qq_memory.py
 tests/test_reset_replay.py
+tests/test_reminder_tool.py
 tests/test_review_preview.py
 tests/test_swe_gate.py
 tests/test_tasks.py

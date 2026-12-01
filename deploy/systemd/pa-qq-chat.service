@@ -18,6 +18,8 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 InaccessiblePaths=-/var/lib/pa-qq -/var/lib/pa-qq-memory
+ReadWritePaths=/var/lib/pa-tasks
+Environment=PA_TASK_DB=/var/lib/pa-tasks/tasks.sqlite
 NoNewPrivileges=yes
 UMask=0077
 Restart=on-failure

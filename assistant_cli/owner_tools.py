@@ -21,7 +21,7 @@ def exchange(endpoint, data, timeout=55):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tool", choices=("progress", "orders", "lookup", "brief", "project-message", "select-agent"))
+    parser.add_argument("tool", choices=("progress", "orders", "lookup", "brief", "reminders", "project-message", "select-agent"))
     parser.add_argument("text", nargs="?", help="question or explicit instructions; may also be piped via stdin")
     args = parser.parse_args()
     text = args.text
@@ -47,7 +47,7 @@ def main():
         os.replace(f.name, workspace / ".assistant-provider")
         print(f"已选择 {text}，下一条消息生效。")
         return
-    if text is None and args.tool in ("lookup", "project-message"):
+    if text is None and args.tool in ("lookup", "reminders", "project-message"):
         text = sys.stdin.buffer.read(6001).decode()
     print(exchange("/run/pa-qq-chat/chat.sock", {"tool": args.tool, "session": os.environ["PA_OWNER_SESSION"],
                                                   "text": text or ""}))

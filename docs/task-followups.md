@@ -19,6 +19,31 @@ reminders in themselves.
 - `python -m assistant_cli.tasks close <id> --status done --expected <revision>`
   records completion. Use `canceled` to stop regardless of outcome.
 
+
+## QQ owner reminder front door
+
+The owner can use natural language in the ordinary QQ conversation. The selected
+native agent translates it into this narrow JSON and calls
+`python3 -m assistant_cli.owner_tools reminders` (the JSON may be piped on stdin):
+
+- `{"action":"create","title":"给朋友回电话","due":"2026-12-02 18:00","lead_minutes":30}`
+- `{"action":"list"}`, `{"action":"preview"}`, `{"action":"unknown"}`
+- `{"action":"reschedule","task_id":"qq_…","expected":1,"due":"2026-12-03 09:00","lead_minutes":30}`
+- `{"action":"complete","task_id":"qq_…","expected":2}` or `cancel` with the same fields
+
+Times in JSON are either future UTC Unix seconds or Beijing `YYYY-MM-DD HH:MM`.
+The tool validates and stores tasks locally. Before changing or closing a task,
+the agent must list current tasks and use the returned current revision; stale
+revisions are rejected. Raw profile and memory rows are not part of this tool.
+
+`pa-qq-task-remind.timer` is the production sending unit template. It uses the
+already bound owner QQ channel, claims each task after re-reading its revision,
+and records provider acceptance as delivery acceptance only. An exception or
+missing receipt remains `unknown` and is never retried automatically; use the
+existing reconcile command only after matching the provider result. The count-only
+`pa-task-review.timer` and the sender share `/var/lib/pa-tasks/tasks.sqlite` with
+group-limited access in the provided units.
+
 ## Import calendar tasks
 
 From a shell on the machine holding the calendar export, run

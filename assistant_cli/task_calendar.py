@@ -1,5 +1,6 @@
 """Import a bounded iCalendar VTODO export into the local reminder database."""
 import argparse
+from pathlib import Path
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -151,6 +152,7 @@ def apply(db, item, source, lead, now):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--db", type=Path)
     p.add_argument("--source", required=True, help="stable local name for this calendar")
     p.add_argument("--lead-minutes", type=int, default=30)
     args = p.parse_args(argv)
@@ -159,7 +161,7 @@ def main(argv=None):
     try:
         items = read_calendar(sys.stdin.buffer.read(LIMIT + 1))
         counts = dict.fromkeys(("created", "updated", "done", "canceled", "unchanged", "stale"), 0)
-        with closing(connect(state_path())) as db:
+        with closing(connect(args.db or state_path())) as db:
             tasks.init(db)
             with tasks.transaction(db):
                 if db.execute("SELECT 1 FROM recovery_guard").fetchone():
