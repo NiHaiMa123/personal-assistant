@@ -67,13 +67,15 @@ def send(role, value):
     time.sleep(.6)
     mux(role, "send-keys", "-t", role, "Enter").check_returncode()
 
-def launch(role, cwd, model, mode):
+def launch(role, cwd, model, mode, resume=None):
     # Each server and all native helper processes belong to its own systemd cgroup.
     mux(role, "new-session", "-d", "-s", role, "-x", "145", "-y", "50", "-c", str(cwd),
         str(PROGRAM), "--process-model", "in-process", "--model", model,
-        "--permission-mode", mode, "--respect-workspace-trust", "false").check_returncode()
+        "--permission-mode", mode, "--respect-workspace-trust", "false",
+        *(["--resume", resume] if resume else [])).check_returncode()
     for _ in range(90):
-        if "Ask Devin" in screen(role):
+        terminal = screen(role)
+        if "Ask Devin" in terminal or (resume and "Guide Devin while it works" in terminal):
             return
         time.sleep(1)
     raise RuntimeError(role + " did not reach the editor")
@@ -83,11 +85,34 @@ def git(*args):
 
 def worker():
     # A restart after loss of the worker must be reviewed, never replay the goal blindly.
-    if any((STATE / name).exists() for name in ("incident", "finished", "started")):
+    if (STATE / "finished").exists():
         return
+    resume = None
+    if (STATE / "incident").exists() or (STATE / "started").exists():
+        # An operator supplies the matching incident and native session after fixing the fault.
+        request = get(STATE / "resume-request.json", {})
+        incident = get(STATE / "incident", {})
+        if not incident or request.get("round") != incident.get("round"):
+            return
+        resume = request.get("session", "")
+        if not re.fullmatch("[a-zA-Z0-9_-]{1,96}", resume):
+            raise ValueError("invalid native session for recovery")
+        archive = STATE / ("incident-" + str(incident["round"]))
+        archive.mkdir(exist_ok=True)
+        for item in (PUBLIC / "incident.json", STATE / "worker-issue", STATE / "started",
+                     STATE / "resume-request.json", STATE / "incident"):
+            if item.exists():
+                item.rename(archive / item.name)
     (STATE / "started").write_text(str(int(time.time())))
-    launch("abcd", REPO, "swe-2-1-max", "dangerous")
-    send("abcd", "/goal " + " ".join(TASK.split()))
+    launch("abcd", REPO, "swe-2-1-max", "dangerous", resume)
+    objective = TASK if not resume else (
+        "Resume the A-D goal from your original session. Read the newest docs/progress.md first. "
+        "The administrator has resolved the deployment block; check the live version. Keep the six "
+        "unrelated edits. Verify remaining natural-language A-D acceptance, including paraphrases beyond "
+        "the writing fixture and forgetting in the same conversation. Address actual gaps; record the "
+        "commit, real verification and any needed targeted rollout in docs/progress.md. Do not repeat "
+        "the fixed-account migration. Stay within A-D. Complete per the original completion protocol.")
+    send("abcd", "/goal " + " ".join(objective.split()))
     while not (STATE / "incident").exists() and not (STATE / "finished").exists():
         if mux("abcd", "has-session", "-t", "abcd").returncode:
             raise RuntimeError("worker terminal exited")
