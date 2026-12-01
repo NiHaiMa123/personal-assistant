@@ -19,6 +19,7 @@ from . import qq_images
 
 ROOT = Path(__file__).resolve().parents[1]
 SOCKET = "/run/pa-owner-agent/agent.sock"
+INITIAL_WAIT = 37
 
 
 def config(workspace=None, selected=None):
@@ -147,14 +148,22 @@ class Runtime:
             db.executemany("INSERT INTO turn_image VALUES(?,?,?,?)",
                            ((ident, i, suffix, raw) for i, (suffix, raw) in enumerate(decoded)))
         self.wake.set()
+        return self.wait_for_turn(session, ident, 90 if decoded else INITIAL_WAIT)
+
+    def wait_for_turn(self, session, ident, seconds=20):
+        """Read the same submitted turn across short-lived socket requests."""
         with closing(self.db()) as db:
-            deadline = time.monotonic() + (90 if decoded else 37)
-            while time.monotonic() < deadline:
-                row = db.execute("SELECT state,answer FROM turn WHERE id=?", (ident,)).fetchone()
+            deadline = time.monotonic() + seconds
+            while True:
+                row = db.execute("SELECT state,answer FROM turn WHERE id=? AND session=?", (ident, session)).fetchone()
+                if row is None:
+                    return "本次请求的结果已无法取回。"
                 if row["state"] == "done":
                     return row["answer"]
-                time.sleep(0.25)
-        return ("我还在处理这条消息。" if row["state"] == "working" else "已收到，会接着上一条处理。") + "可以在这里继续追问。"
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {"pending_turn": ident}
+                time.sleep(min(remaining, 0.25))
 
     def work(self):
         last_cleanup = float("-inf")
@@ -209,11 +218,17 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(5)
         data = json.loads(self.rfile.readline(qq_images.WIRE_LIMIT))
-        session, text = data["session"], data["text"]
-        if not re.fullmatch("[0-9a-f]{64}", session) or not 0 < len(text.encode()) <= 6000:
+        session = data["session"]
+        if not isinstance(session, str) or not re.fullmatch("[0-9a-f]{64}", session):
             return
-        reply = self.server.runtime.submit(session, text, json.dumps(data.get("context", {}), ensure_ascii=False),
-                                          data.get("images"))
+        if set(data) == {"session", "pending_turn"} and type(data["pending_turn"]) is int:
+            reply = self.server.runtime.wait_for_turn(session, data["pending_turn"])
+        else:
+            text = data.get("text")
+            if not isinstance(text, str) or not 0 < len(text.encode()) <= 6000:
+                return
+            reply = self.server.runtime.submit(session, text, json.dumps(data.get("context", {}), ensure_ascii=False),
+                                              data.get("images"))
         self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
 
 

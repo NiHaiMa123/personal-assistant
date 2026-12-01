@@ -38,7 +38,7 @@ def project_context():
         snapshot = json.loads(Path("/run/pa-project-goal/status.json").read_bytes())
         if 0 <= time.time() - snapshot["observed"] <= 90:
             return {key: snapshot[key] for key in
-                    ("state", "commit", "dirty_files", "empty_replies", "last_tool") if key in snapshot}
+                    ("state", "observed", "commit", "dirty_files", "empty_replies", "last_tool") if key in snapshot}
     except (OSError, KeyError, TypeError, ValueError):
         pass
     return {"state": "unavailable"}
@@ -68,16 +68,22 @@ def public_reply(db, product, selection, offline):
 
 
 def request(session, text, endpoint=SOCKET, *, images=None):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(115 if images else 65)
-        sock.connect(endpoint)
-        data = {"session": session, "text": text}
-        if images:
-            data["images"] = images
-        sock.sendall(json.dumps(data, ensure_ascii=False).encode() + b"\n")
-        with sock.makefile("rb") as stream:
-            response = json.loads(stream.readline(16384))
-    return response["reply"]
+    data = {"session": session, "text": text}
+    if images:
+        data["images"] = images
+    reply = exchange(endpoint, data, timeout=115 if images else 65)
+    while isinstance(reply, dict) and type(reply.get("pending_turn")) is int:
+        # A poll is read-only. Never resubmit a message after an ambiguous result.
+        poll = {"session": session, "pending_turn": reply["pending_turn"]}
+        for attempt in range(4):
+            try:
+                reply = exchange(endpoint, poll)
+                break
+            except (OSError, ValueError):
+                if attempt == 3:
+                    raise
+                time.sleep(1 + attempt)
+    return reply
 
 
 class Conversation:
@@ -103,6 +109,8 @@ class Conversation:
         return "在给本人的回复里原样放入此标记，QQ 会显示本地结果：" + "[[qq-view-" + token + "]]"
 
     def render_local(self, session, answer):
+        if isinstance(answer, dict) and type(answer.get("pending_turn")) is int:
+            return answer
         def render(match):
             token = match.group(1)
             with self.view_lock:
@@ -281,6 +289,13 @@ class Handler(socketserver.StreamRequestHandler):
                     and isinstance(data["session"], str) and re.fullmatch("[0-9a-f]{64}", data["session"])
                     and isinstance(data["text"], str) and len(data["text"].encode()) <= 6000):
                 reply = self.server.conversation.tool(data["session"], data["tool"], data["text"])
+                self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
+                return
+            if (gateway and isinstance(data, dict) and set(data) == {"session", "pending_turn"}
+                    and isinstance(data["session"], str) and re.fullmatch("[0-9a-f]{64}", data["session"])
+                    and type(data["pending_turn"]) is int and self.server.conversation.agent_socket):
+                result = exchange(self.server.conversation.agent_socket, data)
+                reply = self.server.conversation.render_local(data["session"], result)
                 self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
                 return
             if (not isinstance(data, dict) or set(data) not in ({"session", "text"}, {"session", "text", "images"})
