@@ -59,70 +59,129 @@ class MemoryReplies:
                               or (profile_path.exists() and other.exists() and profile_path.samefile(other))):
                     raise ValueError("use a separate profile store")
 
+    @staticmethod
+    def _attachment_refs(event, images):
+        refs = []
+        for position, item in enumerate(images):
+            refs.append({"position": position,
+                         "filename": (getattr(item, "filename", None) or "")[:120],
+                         "content_type": (getattr(item, "content_type", None) or "")[:80]})
+        return refs
+
+    def _inbound_tables(self, receipt):
+        receipt.execute("""CREATE TABLE IF NOT EXISTS qq_memory_claim(
+            message_id TEXT PRIMARY KEY, claimed INTEGER NOT NULL)""")
+        receipt.execute("""CREATE TABLE IF NOT EXISTS qq_inbound_event(
+            message_id TEXT PRIMARY KEY, session_key TEXT NOT NULL, content TEXT NOT NULL,
+            attachments TEXT NOT NULL, state TEXT NOT NULL, updated INTEGER NOT NULL)""")
+
+    def _mark_inbound(self, message_id, state, now):
+        try:
+            with closing(sqlite3.connect(self.receipts, timeout=1)) as receipt, receipt:
+                receipt.execute("UPDATE qq_inbound_event SET state=?,updated=? WHERE message_id=?",
+                                (state, now, message_id))
+        except sqlite3.Error:
+            pass
+
+    def _unified_chat(self, receipt, owner, mid, text, images, now):
+        """Recover or submit one already persisted owner event exactly once."""
+        from .qq_chat import OFFLINE, request
+        import http.client
+        receipt.commit()
+        try:
+            payload = qq_images.receive(images) if images else None
+        except ValueError as exc:
+            self._mark_inbound(mid, "failed", now)
+            return str(exc) if str(exc).startswith(("一条消息", "图片链接", "暂时不能", "这张 QQ")) else "图片未能读取，请重新发送。"
+        except (OSError, http.client.HTTPException):
+            self._mark_inbound(mid, "failed", now)
+            return "这张图片暂时没能送到主脑，请重新发送。"
+        try:
+            answer = request(self._session_key(owner), text, self.chat_socket, images=payload, message_id=mid)
+        except (ValueError, OSError):
+            # The submission result is unknown.  The durable message ID lets a
+            # replayed gateway event attach to the same runtime turn instead of
+            # starting a second one.
+            self._mark_inbound(mid, "failed", now)
+            return OFFLINE
+        self._mark_inbound(mid, "answered", now)
+        return answer
+
     def reply(self, event, owner, now):
         if (not isinstance(owner, str) or not owner or event.chat_scope != "c2c" or event.chat_id != owner
                 or not isinstance(event.user_id, str) or not hmac.compare_digest(event.user_id.encode(), owner.encode())
                 or not isinstance(event.content, str)):
             return None
         text = event.content.strip()
-        images = qq_images.candidates(event) if self.chat_socket and self.session else []
-        match = _COMMAND.fullmatch(text)
         mid = event.message_id
-        if not isinstance(mid, str) or not 1 <= len(mid) <= 256:
+        if not isinstance(mid, str) or not 1 <= len(mid) <= 256 or any(ord(ch) < 32 for ch in mid):
             return None
-        intent = None
-        product = None
-        follow = False
-        selection = None
-        dev_candidate = False
-        if self.dev_socket and text:
-            dev_candidate = text in dev_session.ENTER_COMMANDS or dev_session.dev_mode(self.dev_socket)
-        profile_command = profile_dialogue.parse(text) if self.profile_path is not None else None
-        reminder_command = reminder_echo.parse(text) if self.task_path is not None else None
-        if not images and not match and not profile_command:
-            if not self.session and not dev_candidate:
-                return None
-            if 0 < len(text) <= 1000:
-                intent, product, _ = read_question(text)
-                if self.knowledge_path is not None:
-                    selection = knowledge_answer.question(text)
-                if self.knowledge_path is None:
-                    product = None
-                follow = bool(_FOLLOW.fullmatch(text))
-            if follow:
-                intent = "recall_previous" if re.search("原来|之前是|上一版", text) else "recall_change"
-            if dev_candidate:
-                intent = "dev"
-            if not selection and intent != "dev" and not reminder_command and ((not product and intent not in _RECALL and intent != "greeting") or
-                    (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text))):
-                if self.chat_socket and text:
-                    intent = "chat"
-                else:
-                    self._leave_topic(owner, mid, now)
+        unified = bool(self.chat_socket and self.session)
+        images = qq_images.candidates(event) if unified else []
+        if len(text.encode()) > 6000 or (not text and not images and unified):
+            return None
+
+        match = _COMMAND.fullmatch(text)
+        intent = product = follow = selection = dev_candidate = profile_command = reminder_command = None
+        if not unified:
+            intent = None
+            product = None
+            follow = False
+            selection = None
+            dev_candidate = False
+            if self.dev_socket and text:
+                dev_candidate = text in dev_session.ENTER_COMMANDS or dev_session.dev_mode(self.dev_socket)
+            profile_command = profile_dialogue.parse(text) if self.profile_path is not None else None
+            reminder_command = reminder_echo.parse(text) if self.task_path is not None else None
+            if not images and not match and not profile_command:
+                if not self.session and not dev_candidate:
                     return None
+                if 0 < len(text) <= 1000:
+                    intent, product, _ = read_question(text)
+                    if self.knowledge_path is not None:
+                        selection = knowledge_answer.question(text)
+                    if self.knowledge_path is None:
+                        product = None
+                    follow = bool(_FOLLOW.fullmatch(text))
+                if follow:
+                    intent = "recall_previous" if re.search("原来|之前是|上一版", text) else "recall_change"
+                if dev_candidate:
+                    intent = "dev"
+                if not selection and intent != "dev" and not reminder_command and ((not product and intent not in _RECALL and intent != "greeting") or
+                        (intent == "dated_recall" and not re.search("记|几点|时间|地点|日期", text))):
+                    if self.chat_socket and text:
+                        intent = "chat"
+                    else:
+                        self._leave_topic(owner, mid, now)
+                        return None
         try:
             with closing(sqlite3.connect(self.receipts, timeout=1)) as receipt, receipt:
                 receipt.execute("BEGIN IMMEDIATE")
                 if on_recovery_hold(receipt):
                     return None
-                receipt.execute("""CREATE TABLE IF NOT EXISTS qq_memory_claim(
-                    message_id TEXT PRIMARY KEY, claimed INTEGER NOT NULL)""")
+                self._inbound_tables(receipt)
                 receipt.execute("DELETE FROM qq_memory_claim WHERE claimed<?", (now - 7 * 86400,))
-                if receipt.execute("INSERT OR IGNORE INTO qq_memory_claim VALUES (?,?)",
-                                   (mid, now)).rowcount != 1:
-                    return None
-                if images:
-                    from .qq_chat import request
-                    import http.client
-                    receipt.commit()
-                    try:
-                        payload = qq_images.receive(images)
-                        return request(self._session_key(owner), text or "请描述我发来的图片。",
-                                       self.chat_socket, images=payload)
-                    except ValueError as exc:
-                        return str(exc) if str(exc).startswith(("一条消息", "图片链接", "暂时不能", "这张 QQ")) else "图片未能读取，请重新发送。"
-                    except (OSError, http.client.HTTPException):
-                        return "这张图片暂时没能送到主脑，请重新发送。"
+                receipt.execute("DELETE FROM qq_inbound_event WHERE updated<?", (now - 7 * 86400,))
+                first = receipt.execute("INSERT OR IGNORE INTO qq_memory_claim VALUES (?,?)", (mid, now)).rowcount == 1
+                session_key = self._session_key(owner)
+                if first:
+                    if unified:
+                        receipt.execute("""INSERT INTO qq_inbound_event VALUES(?,?,?,?,?,?)""",
+                                        (mid, session_key, text, json.dumps(self._attachment_refs(event, images), ensure_ascii=False),
+                                         "processing", now))
+                else:
+                    if not unified:
+                        return None
+                    prior = receipt.execute("SELECT state,updated,session_key,content FROM qq_inbound_event WHERE message_id=?",
+                                            (mid,)).fetchone()
+                    if prior is None or prior[0] == "answered" or prior[1] >= now - 30:
+                        return None
+                    if prior[2] != session_key or prior[3] != text:
+                        return None
+                    receipt.execute("UPDATE qq_inbound_event SET state='processing',updated=? WHERE message_id=?",
+                                    (now, mid))
+                if unified:
+                    return self._unified_chat(receipt, owner, mid, text, images, now)
                 return self._answer(receipt, owner, mid, text, match, intent, follow, product, now,
                                     profile_command, selection, dev_candidate, reminder_command)
         except sqlite3.Error:
@@ -131,11 +190,11 @@ class MemoryReplies:
     def _session_key(self, owner):
         return _digest([owner, self.scope, self.session, str(self.path.resolve())])
 
-    def _chat(self, receipt, session_key, text):
+    def _chat(self, receipt, session_key, text, mid=None):
         from .qq_chat import OFFLINE, request
         receipt.commit()
         try:
-            return request(session_key, text, self.chat_socket)
+            return request(session_key, text, self.chat_socket, message_id=mid)
         except (ValueError, OSError):
             return OFFLINE
 
@@ -191,7 +250,7 @@ class MemoryReplies:
             return profile_dialogue.reply(self.profile_path, self.scope, session_key, profile_command)
         if intent == "chat":
             # The unified native-agent conversation does not depend on the memory store.
-            return self._chat(receipt, session_key, text)
+            return self._chat(receipt, session_key, text, mid)
         try:
             uri = self.path.resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
@@ -216,7 +275,7 @@ class MemoryReplies:
                     if follow:
                         row = _reference(db, self.scope, previous[0]) if previous else None
                         if not previous and self.chat_socket:
-                            return self._chat(receipt, session_key, text)
+                            return self._chat(receipt, session_key, text, mid)
                         if (not row or _digest(tuple(row)) != previous[1]
                                 or (row["expires"] is not None and row["expires"] <= now)):
                             return "你想对照哪条记录？请告诉我名称。"
@@ -226,7 +285,7 @@ class MemoryReplies:
                     cited = turn["answer"]["citations"]
                     if (self.chat_socket and intent == "recall" and not cited and not follow
                             and not re.search("记得|记忆|记的是|约的是", text)):
-                        return self._chat(receipt, session_key, text)
+                        return self._chat(receipt, session_key, text, mid)
                     record_id = cited[0]["id"] if cited else None
                 if session_key and record_id is not None:
                     anchor = _reference(db, self.scope, record_id)

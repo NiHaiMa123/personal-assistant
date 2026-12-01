@@ -4,6 +4,40 @@ import sys
 from pathlib import Path
 
 
+def _attachments_guard(node):
+    if not isinstance(node, ast.If) or node.orelse or len(node.body) != 1:
+        return False
+    expected = ast.parse('getattr(event, "attachments", None)', mode="eval").body
+    return (ast.dump(node.test) == ast.dump(expected) and isinstance(node.body[0], ast.Return)
+            and isinstance(node.body[0].value, ast.Constant) and node.body[0].value.value is None)
+
+
+def _report_guard(node):
+    if not isinstance(node, ast.If) or not isinstance(node.test, ast.Name) or node.test.id != "current":
+        return False
+    return any(isinstance(child, ast.Return) and child.value is not None and "'report'" in ast.unparse(child.value)
+               for child in node.body)
+
+
+def _open_owner_entry(action):
+    """Attachments and ordinary owner text must reach memory_reply; pairing may stay in action."""
+    kept = []
+    removed_attachments = removed_report = False
+    for node in action.body:
+        if _attachments_guard(node):
+            removed_attachments = True
+            continue
+        if _report_guard(node):
+            removed_report = True
+            continue
+        kept.append(node)
+    action.body = kept
+    for node in ast.walk(action):
+        if isinstance(node, ast.Return) and node.value is not None and ast.unparse(node.value).strip() == "'report'":
+            raise ValueError("private QQ action still returns the legacy report early")
+    return removed_attachments or removed_report
+
+
 def prepare(entry, release, destination, *, chat=False, dev=False, profile=False, tasks=False, images=False):
     source = entry.read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -34,9 +68,7 @@ def prepare(entry, release, destination, *, chat=False, dev=False, profile=False
     changes = [hook]
     if images:
         action, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "action"]
-        guard = ast.parse('if getattr(event, "attachments", None):\n    return None').body[0]
-        if ast.dump(action.body[0]) != ast.dump(guard):
-            action.body.insert(0, guard)
+        _open_owner_entry(action)
         changes.append(action)
     for node in sorted(changes, key=lambda n: n.lineno, reverse=True):
         lines[node.lineno-1:node.end_lineno] = [ast.unparse(node) + "\n"]

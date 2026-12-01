@@ -162,6 +162,7 @@ tests/test_swe_gate.py
 tests/test_tasks.py
 tests/test_task_migration.py
 tests/test_turn_preview.py
+tests/test_unified_ingress.py
 tests/test_ops_tool.py
 tests/test_follow_tool.py
 tests/test_follow_delivery.py

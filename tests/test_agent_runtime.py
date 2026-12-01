@@ -53,8 +53,44 @@ class AgentRuntimeRecoveryTests(unittest.TestCase):
             (workspace/"keep.txt").write_text("保留", encoding="utf-8")
             runtime = Runtime(state)
             self.addCleanup(runtime.close)
-            self.assertEqual(runtime.submit(session, "新对话", "{}"), "已开始新对话。工作区文件仍可继续使用。")
+            self.assertEqual(runtime.reset_history(session), {"status": "reset"})
             self.assertTrue((workspace/"keep.txt").exists())
+            prompts = []
+            def fake_invoke(workspace_arg, session_arg, prompt, **kwargs):
+                prompts.append(prompt)
+                return "普通句子也进入主脑"
+            with patch("assistant_cli.agent_runtime.invoke", fake_invoke):
+                self.assertEqual(runtime.submit(session, "新对话", "{}", message_id="m-new"), "普通句子也进入主脑")
+            self.assertIn("新对话", prompts[0])
+
+    def test_same_message_id_recovers_one_turn_without_reinvoking(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            session = "d" * 64
+            runtime = Runtime(state)
+            self.addCleanup(runtime.close)
+            calls = []
+            def slow(workspace_arg, session_arg, prompt, **kwargs):
+                calls.append(session_arg)
+                time.sleep(0.25)
+                return "同一轮最终答复"
+            replies = []
+            def first():
+                replies.append(runtime.submit(session, "稍后取回", "{}", message_id="same-message"))
+            with patch("assistant_cli.agent_runtime.invoke", slow):
+                import threading
+                worker = threading.Thread(target=first)
+                worker.start()
+                time.sleep(0.05)
+                replay = runtime.submit(session, "稍后取回", "{}", message_id="same-message")
+                worker.join()
+            self.assertEqual(replay, "同一轮最终答复")
+            self.assertEqual(replies, ["同一轮最终答复"])
+            self.assertEqual(calls, [session])
+            with sqlite3.connect(state/"turns.sqlite") as db:
+                count = db.execute("SELECT count(*) FROM turn WHERE session=? AND message_id='same-message'",
+                                   (session,)).fetchone()[0]
+            self.assertEqual(count, 1)
 
     def test_pause_resume_and_cancel_control_the_running_process_group(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -133,6 +133,11 @@ class Runtime:
             db.execute("""CREATE TABLE IF NOT EXISTS turn(id INTEGER PRIMARY KEY, session TEXT NOT NULL,
                 message TEXT NOT NULL, context TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,
                 created INTEGER NOT NULL)""")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(turn)")}
+            if "message_id" not in columns:
+                db.execute("ALTER TABLE turn ADD COLUMN message_id TEXT")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS turn_message_once
+                ON turn(session,message_id) WHERE message_id IS NOT NULL""")
             db.execute("""CREATE TABLE IF NOT EXISTS turn_image(
                 turn_id INTEGER NOT NULL REFERENCES turn(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL, suffix TEXT NOT NULL, body BLOB NOT NULL,
@@ -156,18 +161,43 @@ class Runtime:
         db.row_factory = sqlite3.Row
         return db
 
-    def submit(self, session, message, context, images=None):
-        decoded = qq_images.decode(images) if images is not None else []
+    def reset_history(self, session):
+        """Start future prompts after a durable reset marker without deleting files."""
         with closing(self.db()) as db, db:
-            if not decoded and message in ("新对话", "清空本轮对话"):
-                db.execute("DELETE FROM turn_image WHERE turn_id IN (SELECT id FROM turn WHERE session=? AND state='done')", (session,))
-                db.execute("INSERT INTO turn(session,message,context,state,created) VALUES(?,'','','reset',?)",
-                           (session, int(time.time())))
-                return "已开始新对话。工作区文件仍可继续使用。"
-            ident = db.execute("""INSERT INTO turn(session,message,context,state,created)
-                VALUES(?,?,?,'queued',?)""", (session, message, context, int(time.time()))).lastrowid
-            db.executemany("INSERT INTO turn_image VALUES(?,?,?,?)",
-                           ((ident, i, suffix, raw) for i, (suffix, raw) in enumerate(decoded)))
+            db.execute("INSERT INTO turn(session,message,context,state,created) VALUES(?,'','','reset',?)",
+                       (session, int(time.time())))
+        return {"status": "reset"}
+
+    def submit(self, session, message, context, images=None, message_id=None):
+        decoded = qq_images.decode(images) if images is not None else []
+        if message_id is not None and (not isinstance(message_id, str) or not 1 <= len(message_id) <= 256
+                                       or any(ord(ch) < 32 for ch in message_id)):
+            raise ValueError("invalid message id")
+        with closing(self.db()) as db, db:
+            if message_id is not None:
+                existing = db.execute("""SELECT id,message,state FROM turn WHERE session=? AND message_id=?""",
+                                      (session, message_id)).fetchone()
+                if existing:
+                    if existing["message"] != message:
+                        raise ValueError("message id was already used for different content")
+                    ident = existing["id"]
+                else:
+                    ident = None
+            else:
+                ident = None
+            if ident is None:
+                cursor = db.execute("""INSERT OR IGNORE INTO turn(session,message,context,state,created,message_id)
+                    VALUES(?,?,?,'queued',?,?)""", (session, message, context, int(time.time()), message_id))
+                if cursor.rowcount:
+                    ident = cursor.lastrowid
+                    db.executemany("INSERT INTO turn_image VALUES(?,?,?,?)",
+                                   ((ident, i, suffix, raw) for i, (suffix, raw) in enumerate(decoded)))
+                elif message_id is not None:
+                    existing = db.execute("SELECT id FROM turn WHERE session=? AND message_id=?",
+                                          (session, message_id)).fetchone()
+                    if not existing:
+                        raise sqlite3.Error("turn insert lost")
+                    ident = existing["id"]
         self.wake.set()
         return self.wait_for_turn(session, ident, 90 if decoded else INITIAL_WAIT)
 
@@ -289,12 +319,14 @@ class Handler(socketserver.StreamRequestHandler):
                 reply = self.server.runtime.control(session, data["agent_control"])
             except ValueError:
                 return
+        elif set(data) == {"session", "reset_history"} and data["reset_history"] is True:
+            reply = self.server.runtime.reset_history(session)
         else:
             text = data.get("text")
-            if not isinstance(text, str) or not 0 < len(text.encode()) <= 6000:
+            if not isinstance(text, str) or len(text.encode()) > 6000 or (not text and not data.get("images")):
                 return
             reply = self.server.runtime.submit(session, text, json.dumps(data.get("context", {}), ensure_ascii=False),
-                                              data.get("images"))
+                                              data.get("images"), message_id=data.get("message_id"))
         self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
 
 

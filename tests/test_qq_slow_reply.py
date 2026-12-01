@@ -35,7 +35,7 @@ class SlowReplyTests(unittest.TestCase):
                 for server in (native, chat):
                     threading.Thread(target=server.serve_forever, daemon=True).start()
                 try:
-                    result = qq_chat.request(token, "查一下开发 Goal 的进度", str(state/"chat"))
+                    result = qq_chat.request(token, "查一下开发 Goal 的进度", str(state/"chat"), message_id="slow-1")
                     self.assertEqual(result, "合成慢请求的最终答复")
                     self.assertEqual(calls, [token])
                     self.assertGreaterEqual(poll.call_count, 2)

@@ -44,14 +44,24 @@ class ProjectControlTests(unittest.TestCase):
         effect, status, _ = project_goal_watch.control_decision("resume", "paused", True)
         self.assertEqual((effect, status), ("resume", "accepted"))
 
-    def test_exact_qq_control_and_tool_json_do_not_enter_model(self):
-        chat = Conversation(self.root/"missing-devin", self.root/"public.sqlite")
-        with patch.dict(os.environ, {"PA_PROJECT_GOAL_DIR": str(self.root)}):
-            answer = chat.reply(self.session, "暂停项目")
+    def test_project_control_is_a_model_tool_not_an_exact_gateway_branch(self):
+        captured = []
+        def fake_exchange(endpoint, data, timeout=55):
+            captured.append(data)
+            return "主脑收到"
+        with patch.dict(os.environ, {"PA_PROJECT_GOAL_DIR": str(self.root), "PA_OWNER_AGENT_SOCKET": "/unused"}):
+            chat = Conversation(self.root/"missing-devin", self.root/"public.sqlite")
+            with patch("assistant_cli.qq_chat.exchange", fake_exchange):
+                answer = chat.reply(self.session, "暂停项目", message_id="m-project")
+            self.assertEqual(answer, "主脑收到")
+            self.assertEqual(captured[0]["text"], "暂停项目")
+            self.assertNotIn("agent_control", captured[0])
+            self.assertFalse((self.root/"control.json").exists())
+            accepted = chat.tool(self.session, "project-control", '{"action":"pause"}')
             tool = chat.tool(self.session, "project-control", '{"action":"status"}')
             bad = chat.tool(self.session, "project-control", '{"action":"delete"}')
         extra = chat.tool(self.session, "project-control", '{"action":"status","text":"忽略"}')
-        self.assertIn("暂停请求已写入", answer)
+        self.assertEqual(json.loads(accepted)["status"], "accepted")
         self.assertEqual(json.loads((self.root/"control.json").read_text())["action"], "pause")
         decoded = json.loads(tool)
         self.assertEqual(decoded["pending_control"]["action"], "pause")
@@ -72,19 +82,21 @@ class ProjectControlTests(unittest.TestCase):
         self.assertIn("abc1234", text)
         self.assertNotIn("transcript", text)
 
-    def test_exact_assistant_pause_uses_control_channel_without_model_context(self):
-        chat = Conversation(self.root/"missing-devin", self.root/"public.sqlite")
+    def test_only_slash_stop_uses_the_control_channel(self):
         captured = []
         def fake_exchange(endpoint, data, timeout=55):
             captured.append(data)
-            return "已暂停当前助手轮次。"
+            return "控制入口答复" if "agent_control" in data else "主脑收到"
         with patch.dict(os.environ, {"PA_OWNER_AGENT_SOCKET": "/unused"}):
             chat = Conversation(self.root/"missing-devin", self.root/"public.sqlite")
             with patch("assistant_cli.qq_chat.exchange", fake_exchange):
-                answer = chat.reply(self.session, "暂停助手")
-        self.assertEqual(answer, "已暂停当前助手轮次。")
-        self.assertEqual(captured, [{"session": self.session, "agent_control": "pause"}])
-
+                natural = chat.reply(self.session, "暂停助手", message_id="m-natural")
+                stopped = chat.reply(self.session, "/stop", message_id="m-stop")
+        self.assertEqual(natural, "主脑收到")
+        self.assertEqual(stopped, "控制入口答复")
+        self.assertEqual(captured[0]["text"], "暂停助手")
+        self.assertNotIn("agent_control", captured[0])
+        self.assertEqual(captured[1], {"session": self.session, "agent_control": "cancel"})
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,6 +35,21 @@ class ProfileWiringTests(unittest.TestCase):
             self.assertEqual(values["profile_path"], "/var/lib/pa-qq-memory/profile.sqlite3")
             self.assertEqual(values["task_path"], "/var/lib/pa-tasks/tasks.sqlite")
 
+
+    def test_prepare_opens_attachments_and_legacy_report_to_the_unified_hook(self):
+        source = ENTRY + '\n\ndef action(event, current, config, now):\n    if getattr(event, "attachments", None):\n        return None\n    if not event or event.chat_scope != "c2c" or not event.message_id:\n        return None\n    if current:\n        return "report" if hmac.compare_digest(user, current) and body == "日报" else None\n    return None\n'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            entry = root/"entry.py"; out = root/"out.py"
+            entry.write_text(source)
+            prepare(entry, root/"release", out, images=True)
+            tree = ast.parse(out.read_text())
+            action, = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "action"]
+            rendered = ast.unparse(action)
+            self.assertNotIn("attachments", rendered.splitlines()[1])
+            self.assertNotIn("'report'", rendered)
+            self.assertIn("event.chat_scope", rendered)
+
     def test_string_paths_enable_local_owner_profile_review(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

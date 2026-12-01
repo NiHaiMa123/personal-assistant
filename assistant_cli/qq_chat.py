@@ -33,15 +33,9 @@ RATE_LIMITED = "SWE-2 暂时限流了，请稍后再发。"
 
 
 
-def assistant_control_command(text):
-    normalized = re.sub(r"\s+", "", text.strip())
-    if re.fullmatch(r"(暂停|先暂停)(一下)?(助手|助理|当前任务|这轮)", normalized):
-        return "pause"
-    if re.fullmatch(r"(继续|恢复)(一下)?(助手|助理|当前任务|这轮)", normalized):
-        return "resume"
-    if re.fullmatch(r"(停止|取消)(一下)?(助手|助理|当前任务|这轮)", normalized):
-        return "cancel"
-    return None
+def stop_command(text):
+    """The only exact gateway command; every other sentence reaches the assistant."""
+    return "cancel" if text.strip() == "/stop" else None
 
 
 def project_context():
@@ -72,8 +66,10 @@ def public_reply(db, product, selection, offline):
     return answer
 
 
-def request(session, text, endpoint=SOCKET, *, images=None):
-    data = {"session": session, "text": text}
+def request(session, text, endpoint=SOCKET, *, images=None, message_id=None):
+    if not isinstance(message_id, str) or not 1 <= len(message_id) <= 256:
+        raise ValueError("QQ message id required")
+    data = {"session": session, "text": text, "message_id": message_id}
     if images:
         data["images"] = images
     reply = exchange(endpoint, data, timeout=115 if images else 65)
@@ -202,23 +198,12 @@ class Conversation:
             return "来源目录暂无对应条目。"
         return "这项调用未执行。"
 
-    def reply(self, session, text, images=None):
-        reminder_command = None if images else reminder_echo.parse(text)
-        if reminder_command:
-            # Exact private reminder reads stop inside the local QQ chat service;
-            # their titles never enter the native agent context.
-            return reminder_echo.echo(self.task_db, reminder_command, int(time.time()))
-        control_command = project_control.exact_command(text)
-        if control_command == "status":
-            return project_control.describe(project_control.status())
-        if control_command in ("pause", "resume"):
-            return project_control.describe(project_control.request(control_command))
-        assistant_command = assistant_control_command(text)
-        if assistant_command:
+    def reply(self, session, text, images=None, message_id=None):
+        if stop_command(text):
             if not self.agent_socket:
                 return "当前没有可控制的常驻助手。"
             try:
-                return exchange(self.agent_socket, {"session": session, "agent_control": assistant_command}, timeout=10)
+                return exchange(self.agent_socket, {"session": session, "agent_control": "cancel"}, timeout=10)
             except (OSError, ValueError):
                 return "这次没有连上常驻助手控制入口。"
         if self.agent_socket:
@@ -239,19 +224,17 @@ class Conversation:
             if not images and (product or knowledge_answer.question(text)):
                 context["verified_answer"] = self.tool(session, "lookup", text)
                 context["offline"] = offline
-            packet = {"session": session, "text": text, "context": context}
+            packet = {"session": session, "text": text, "context": context, "message_id": message_id}
             if images:
                 packet["images"] = images
             answer = exchange(self.agent_socket, packet, timeout=105) if images else exchange(self.agent_socket, packet)
             return self.render_local(session, answer)
         if images:
             return "当前主脑尚未接通图片入口。"
-        if session != self.session or time.monotonic() - self.touched >= 1800 or text in ("新对话", "清空本轮对话"):
+        if session != self.session or time.monotonic() - self.touched >= 1800:
             self.turns.clear()
             self.session = session
         self.touched = time.monotonic()
-        if text in ("新对话", "清空本轮对话"):
-            return "已开始新对话。"
         if len(text.encode()) > 6000:
             return "这条消息太长，请分成两条发。"
         if dev_session.contains_secret(text) or re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_)[A-Za-z0-9_-]{16,}", text):
@@ -326,9 +309,11 @@ class Handler(socketserver.StreamRequestHandler):
                 reply = self.server.conversation.render_local(data["session"], result)
                 self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
                 return
-            if (not isinstance(data, dict) or set(data) not in ({"session", "text"}, {"session", "text", "images"})
+            if (not isinstance(data, dict) or set(data) not in ({"session", "text", "message_id"}, {"session", "text", "images", "message_id"})
                     or not isinstance(data["session"], str) or not re.fullmatch("[0-9a-f]{64}", data["session"])
-                    or not isinstance(data["text"], str) or not data["text"].strip()):
+                    or not isinstance(data["message_id"], str) or not 1 <= len(data["message_id"]) <= 256
+                    or any(ord(ch) < 32 for ch in data["message_id"])
+                    or not isinstance(data["text"], str) or (not data["text"].strip() and not data.get("images"))):
                 return
             lock = self.server.turn_lock
             # Only the bound QQ gateway may receive locally rendered private text.
@@ -336,7 +321,7 @@ class Handler(socketserver.StreamRequestHandler):
                 self.wfile.write(b'{"reply":"gateway only"}\n')
                 return
             if self.server.conversation.agent_socket:
-                reply = self.server.conversation.reply(data["session"], data["text"], data.get("images"))
+                reply = self.server.conversation.reply(data["session"], data["text"], data.get("images"), data["message_id"])
             elif lock.acquire(timeout=2):
                 try:
                     reply = self.server.conversation.reply(data["session"], data["text"])
