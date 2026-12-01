@@ -80,6 +80,32 @@ def _get_open(db, task_id):
     return row
 
 
+
+def _resolve_action_row(db, data):
+    task_id = data.get("task_id")
+    title = data.get("title")
+    if task_id is not None and title is not None:
+        raise ValueError("use either task_id or title, not both")
+    if task_id is not None:
+        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", task_id):
+            raise ValueError("valid task_id required")
+        row = _get_open(db, task_id)
+        expected = data.get("expected")
+        if type(expected) is not int or expected != row["revision"]:
+            raise ValueError("expected does not match the current revision; list tasks first")
+        return row, expected
+    if not isinstance(title, str):
+        raise ValueError("task_id or exact title required")
+    title = " ".join(title.split())
+    matches = [row for row in _open_rows(db, int(time.time())) if row["title"] == title]
+    if len(matches) != 1:
+        raise ValueError("no unique open task matches that title")
+    row = matches[0]
+    expected = data.get("expected", row["revision"])
+    if type(expected) is not int or expected != row["revision"]:
+        raise ValueError("the matching task changed; try again")
+    return row, expected
+
 def execute(db, session, raw, now=None):
     now = int(time.time()) if now is None else int(now)
     if not isinstance(session, str) or not re.fullmatch(r"[0-9a-f]{8,128}", session):
@@ -121,13 +147,8 @@ def execute(db, session, raw, now=None):
                                   expected=(tasks.current(db, task_id) or {"revision": 0})["revision"])
         return {"status": "ok", "task_id": task_id, "revision": revision, "title": title, "due": due}
 
-    task_id = data.get("task_id")
-    if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", task_id):
-        raise ValueError("valid task_id required")
-    expected = data.get("expected")
-    row = _get_open(db, task_id)
-    if type(expected) is not int or expected != row["revision"]:
-        raise ValueError("expected does not match the current revision; list tasks first")
+    row, expected = _resolve_action_row(db, data)
+    task_id = row["task_id"]
     if action == "reschedule":
         due = parse_due(data.get("due"), now)
         lead = data.get("lead_minutes", max(1, int((row["due"] - row["opens"]) / 60)))

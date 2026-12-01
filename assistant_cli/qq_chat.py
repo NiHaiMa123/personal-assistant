@@ -15,7 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -123,12 +123,18 @@ class Conversation:
                 return "知识操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "reminders":
             try:
+                try:
+                    requested = json.loads(text or "{}")
+                except ValueError:
+                    requested = {}
                 if os.environ.get("PA_REMINDER_REVIEW_ONLY") == "1":
                     if json.loads(text) == {"action": "preview"}:
                         from .review_preview import review
                         with closing(reminder_tool.connect_tasks(self.task_db)) as db:
                             return json.dumps(review(db, int(time.time())))
                     return "当前已接入待办复查，可以查询可提醒和待核对的数量。"
+                if requested.get("action") in ("list", "preview", "unknown"):
+                    return "私有待办标题不进入模型。请本人直接在 QQ 发送“待办”“复查待办”或“未知回执”进行本地回显。"
                 return json.dumps(reminder_tool.execute_path(self.task_db, session, text), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "提醒操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
@@ -145,6 +151,11 @@ class Conversation:
         return "这项调用未执行。"
 
     def reply(self, session, text):
+        reminder_command = reminder_echo.parse(text)
+        if reminder_command:
+            # Exact private reminder reads stop inside the local QQ chat service;
+            # their titles never enter the native agent context.
+            return reminder_echo.echo(self.task_db, reminder_command, int(time.time()))
         if self.agent_socket:
             if len(text.encode()) > 6000:
                 return "这条消息太长，请分开发。"

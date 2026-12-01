@@ -27,26 +27,30 @@ native agent translates it into this narrow JSON and calls
 `python3 -m assistant_cli.owner_tools reminders` (the JSON may be piped on stdin):
 
 - `{"action":"create","title":"给朋友回电话","due":"2026-12-02 18:00","lead_minutes":30}`
-- `{"action":"list"}`, `{"action":"preview"}`, `{"action":"unknown"}`
-- `{"action":"reschedule","task_id":"qq_…","expected":1,"due":"2026-12-03 09:00","lead_minutes":30}`
-- `{"action":"complete","task_id":"qq_…","expected":2}` or `cancel` with the same fields
+- `{"action":"reschedule","title":"给朋友回电话","due":"2026-12-03 09:00","lead_minutes":30}`
+- `{"action":"complete","title":"给朋友回电话"}` or `cancel` with the same exact title
 
 Times in JSON are either future UTC Unix seconds or Beijing `YYYY-MM-DD HH:MM`.
-The tool validates and stores tasks locally. Before changing or closing a task,
-the agent must list current tasks and use the returned current revision; stale
-revisions are rejected. Raw profile and memory rows are not part of this tool.
+The tool validates and stores tasks locally. Exact-title edits must match one
+open task; explicit task IDs still require the current revision. The QQ chat
+front door refuses `list`, `preview` and `unknown` for the model so private
+titles are not exported merely because a model chose the wrong tool. Raw
+profile and memory rows are not part of this tool.
 
 ## Local QQ reminder echo
 
 Exact owner phrases `待办`, `待办列表`, `复查待办` and `未知回执` are answered
-by the QQ gateway before the native agent. The gateway opens the shared task
-store read-only and may show titles, deadlines, IDs, revisions and unknown
-receipt states directly to the bound owner. Those titles do not enter the agent
-context. Natural creation, rescheduling, completion and cancellation still go
-to the native agent and its validated `owner_tools reminders` schema, so the
-operation capability is preserved. The release hook receives the fixed path
-`/var/lib/pa-tasks/tasks.sqlite` only when `enable-qq-chat` prepares a release;
-no production service is changed by committing this source.
+inside the local QQ chat service before the native agent. The service opens
+the shared task store read-only and may show titles, deadlines, IDs, revisions
+and unknown receipt states directly to the bound owner. Those titles do not
+enter the agent context. Natural creation, rescheduling, completion and
+cancellation still go to the native agent and its validated
+`owner_tools reminders` schema, so the operation capability is preserved. The
+outer hook can optionally intercept the same exact phrases when its Unix
+account is explicitly granted read access, but the default release keeps the
+read boundary in the pa-brain chat service. `enable-qq-reminder-titles.sh` is
+the operator-only step that removes `PA_REMINDER_REVIEW_ONLY=1` after a release
+containing this boundary is installed; the development session must not run it.
 
 `pa-qq-task-remind.timer` is the production sending unit template. It uses the
 already bound owner QQ channel, claims each task after re-reading its revision,

@@ -61,6 +61,18 @@ class ReminderToolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             execute_path(self.db, self.session, "not json", self.now)
 
+    def test_exact_title_can_close_without_listing_and_ambiguity_stays_generic(self):
+        due = self.now + 3600
+        first = self.call({"action":"create", "title":"唯一事项", "due":due})
+        done = self.call({"action":"complete", "title":"唯一事项"})
+        self.assertEqual((done["task_id"], done["state"]), (first["task_id"], "done"))
+        self.assertNotIn("唯一事项", json.dumps(done, ensure_ascii=False))
+        self.call({"action":"create", "title":"重复事项", "due":due})
+        # A separate session hashes to a different task ID, so this is a second open row with the same title.
+        execute_path(self.db, "b"*64, json.dumps({"action":"create", "title":"重复事项", "due":due}), self.now)
+        with self.assertRaisesRegex(ValueError, "no unique open task"):
+            self.call({"action":"cancel", "title":"重复事项"})
+
     def test_shared_files_are_group_accessible(self):
         self.call({"action": "create", "title": "检查权限", "due": self.now + 100})
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o660)
@@ -71,8 +83,13 @@ class ReminderToolTests(unittest.TestCase):
         created = json.loads(chat.tool(self.session, "reminders", json.dumps(
             {"action": "create", "title": "门口取快递", "due": 2000000000}, ensure_ascii=False)))
         self.assertEqual(created["status"], "ok")
-        listed = json.loads(chat.tool(self.session, "reminders", '{"action":"list"}'))
-        self.assertEqual(listed["open"][0]["title"], "门口取快递")
+        blocked = chat.tool(self.session, "reminders", '{"action":"list"}')
+        self.assertIn("私有待办标题不进入模型", blocked)
+        self.assertNotIn("门口取快递", blocked)
+        done = json.loads(chat.tool(self.session, "reminders", json.dumps(
+            {"action":"complete", "title":"门口取快递"}, ensure_ascii=False)))
+        self.assertEqual(done["state"], "done")
+        self.assertNotIn("门口取快递", json.dumps(done, ensure_ascii=False))
         bad = chat.tool(self.session, "reminders", '{"action":"create","title":"","due":1}')
         self.assertIn("提醒操作未执行", bad)
 

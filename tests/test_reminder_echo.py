@@ -2,11 +2,13 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
 from assistant_cli import tasks
 from assistant_cli.qq_memory import MemoryReplies
+from assistant_cli.qq_chat import Conversation
 
 
 class ReminderEchoTests(unittest.TestCase):
@@ -55,6 +57,15 @@ class ReminderEchoTests(unittest.TestCase):
         self.assertIn("结果未知", reply)
         self.assertIn("私有标题", reply)
         self.assertEqual(self.chat_calls, [])
+
+    def test_chat_service_intercepts_exact_read_before_native_agent(self):
+        chat = Conversation(self.root/"no-cli", self.root/"public.sqlite")
+        chat.task_db = self.root/"tasks.sqlite"
+        def forbidden(*args, **kwargs):
+            raise AssertionError("native agent must not receive exact private reminder reads")
+        with patch.dict("os.environ", {"PA_OWNER_AGENT_SOCKET":"/unused"}),              patch("assistant_cli.qq_chat.exchange", forbidden):
+            reply = chat.reply("a"*64, "待办")
+        self.assertIn("私有标题：给家人回电话", reply)
 
     def test_natural_operation_still_goes_to_native_agent(self):
         reply = self.bridge.reply(self.event("m4", "明早九点提醒我喝水"), "owner", self.now)
