@@ -83,16 +83,14 @@ class ReminderToolTests(unittest.TestCase):
         created = json.loads(chat.tool(self.session, "reminders", json.dumps(
             {"action": "create", "title": "门口取快递", "due": 2000000000}, ensure_ascii=False)))
         self.assertEqual(created["status"], "ok")
-        blocked = chat.tool(self.session, "reminders", '{"action":"list"}')
-        self.assertIn("[[qq-view-", blocked)
-        self.assertNotIn("门口取快递", blocked)
-        self.assertNotIn("门口取快递", chat.render_local("another-session", blocked))
-        self.assertIn("门口取快递", chat.render_local(self.session, blocked))
-        self.assertNotIn("门口取快递", chat.render_local(self.session, blocked))
+        listed = json.loads(chat.tool(self.session, "reminders", '{"action":"list"}'))
+        self.assertEqual(listed["status"], "ok")
+        self.assertEqual(listed["open"][0]["title"], "门口取快递")
+        self.assertEqual(listed["open"][0]["revision"], created["revision"])
+        self.assertIn("due", listed["open"][0])
         done = json.loads(chat.tool(self.session, "reminders", json.dumps(
             {"action":"complete", "title":"门口取快递"}, ensure_ascii=False)))
         self.assertEqual(done["state"], "done")
-        self.assertNotIn("门口取快递", json.dumps(done, ensure_ascii=False))
         bad = chat.tool(self.session, "reminders", '{"action":"create","title":"","due":1}')
         self.assertIn("提醒操作未执行", bad)
 

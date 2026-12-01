@@ -16,7 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -97,6 +97,9 @@ class Conversation:
         self.inbox = os.environ.get("PA_GOAL_INBOX")
         self.agent_socket = os.environ.get("PA_OWNER_AGENT_SOCKET")
         self.task_db = os.environ.get("PA_TASK_DB", "/var/lib/pa-tasks/tasks.sqlite")
+        self.memory_db = os.environ.get("PA_MEMORY_DB", "/var/lib/pa-qq-memory/assistant.sqlite")
+        self.profile_db = os.environ.get("PA_PROFILE_DB", "/var/lib/pa-qq-memory/profile.sqlite3")
+        self.owner_scope = os.environ.get("PA_MEMORY_SCOPE", "personal-assistant")
         self.follow_db = os.environ.get("PA_FOLLOW_STATE")
         self.local_views = {}
         self.view_lock = threading.Lock()
@@ -162,6 +165,18 @@ class Conversation:
         if name == "location":
             path = os.environ.get("PA_LOCATION_DB")
             return location_tool.reply(path) if path else "手机位置还未接入。"
+        if name == "profile":
+            try:
+                data = json.loads(text or "{}")
+                if not isinstance(data, dict) or data.get("action", "query") != "query" or set(data) - {"action", "topic"}:
+                    raise ValueError("profile accepts only a bounded query")
+                packet = owner_context.profile_packet(self.profile_db, self.owner_scope)
+                if isinstance(data.get("topic"), str) and data["topic"]:
+                    topic = data["topic"].casefold()
+                    packet["entries"] = [row for row in packet["entries"] if topic in row["topic"].casefold()]
+                return json.dumps(packet, ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                return "画像操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "knowledge":
             try:
                 return json.dumps(knowledge_tool.execute_path(self.public_db, text), ensure_ascii=False)
@@ -181,8 +196,6 @@ class Conversation:
                     return "当前已接入待办复查，可以查询可提醒和待核对的数量。"
                 if not isinstance(requested, dict):
                     raise ValueError("expected a JSON object")
-                if requested.get("action") in ("list", "preview", "unknown"):
-                    return self.local_view(session, requested["action"])
                 return json.dumps(reminder_tool.execute_path(self.task_db, session, text), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "提醒操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
@@ -211,7 +224,11 @@ class Conversation:
                 return "这条消息太长，请分开发。"
             if dev_session.contains_secret(text) or re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_)[A-Za-z0-9_-]{16,}", text):
                 return "这条消息里可能有密钥。请删去后再发。"
-            context = {"project": project_context()}
+            context = {"project": project_context(), "owner_scope": self.owner_scope}
+            if message_id:
+                context["message_id"] = message_id
+            context["tasks"] = owner_context.task_packet(self.task_db)
+            context["profile"] = owner_context.profile_packet(self.profile_db, self.owner_scope)
             try:
                 follow_state = os.environ.get("PA_FOLLOW_STATE") or state_path()
                 followups = follow_tool.pending_all_paths(follow_state, self.public_db,

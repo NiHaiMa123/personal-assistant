@@ -36,6 +36,13 @@ systemctl is-active --quiet pa-qq-chat.service && active=yes
 systemctl is-enabled --quiet pa-qq-chat.service 2>/dev/null && enabled=yes
 if [ "${2:-}" = model-only ]; then test "$active" = yes; fi
 sudo -n install -d -m 0755 "$release" "$release/assistant_cli" "$release/deploy"
+sudo -n install -d -o pa-qq -g pa-qq -m 2770 /var/lib/pa-qq-memory
+for store in assistant.sqlite assistant.sqlite-wal assistant.sqlite-shm profile.sqlite3 profile.sqlite3-wal profile.sqlite3-shm; do
+    if sudo -n test -e "/var/lib/pa-qq-memory/$store"; then
+        sudo -n chown pa-qq:pa-qq "/var/lib/pa-qq-memory/$store"
+        sudo -n chmod 0660 "/var/lib/pa-qq-memory/$store"
+    fi
+done
 sudo -n install -m 0644 assistant_cli/*.py "$release/assistant_cli/"
 sudo -n install -m 0644 deploy/qq_chat_probe.py deploy/qq_digest.py deploy/qq_follow_send.py "$release/deploy/"
 sed "s|@RELEASE@|$release|g" deploy/systemd/pa-qq-chat.service > "$tmp/unit"

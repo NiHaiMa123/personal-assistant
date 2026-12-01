@@ -4,6 +4,7 @@ agent/brain.toml
 assistant_cli/agent_runtime.py
 assistant_cli/owner_tools.py
 assistant_cli/ops_tool.py
+assistant_cli/owner_context.py
 deploy/enable-owner-agent.sh
 deploy/systemd/pa-owner-agent.service
 assistant_cli/__init__.py
@@ -164,5 +165,6 @@ tests/test_task_migration.py
 tests/test_turn_preview.py
 tests/test_unified_ingress.py
 tests/test_ops_tool.py
+tests/test_owner_context.py
 tests/test_follow_tool.py
 tests/test_follow_delivery.py

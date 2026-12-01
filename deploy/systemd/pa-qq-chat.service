@@ -22,7 +22,7 @@ ReadWritePaths=/var/lib/pa-tasks -/run/pa-project-goal
 Environment=PA_TASK_DB=/var/lib/pa-tasks/tasks.sqlite
 Environment=PA_FOLLOW_STATE=/var/lib/pa-qq-chat/follows.sqlite
 NoNewPrivileges=yes
-UMask=0077
+UMask=0007
 Restart=on-failure
 RestartSec=2
 
