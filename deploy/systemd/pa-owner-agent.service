@@ -23,6 +23,7 @@ ProtectProc=invisible
 PrivateTmp=yes
 NoNewPrivileges=yes
 InaccessiblePaths=-/var/lib/pa-brain -/var/lib/pa-qq -/var/lib/pa-qq-memory -/var/lib/pa-qq-chat -/opt/personal-assistant -/etc/ssh
+InaccessiblePaths=-/var/lib/pa-tasks -/var/lib/pa-location
 UMask=0077
 Restart=on-failure
 RestartSec=2

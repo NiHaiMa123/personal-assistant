@@ -106,7 +106,8 @@ class Conversation:
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "重置公告操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "location":
-            return location_tool.reply(os.environ.get("PA_LOCATION_DB", location_tool.DEFAULT_DB))
+            path = os.environ.get("PA_LOCATION_DB")
+            return location_tool.reply(path) if path else "手机位置还未接入。"
         if name == "knowledge":
             try:
                 return json.dumps(knowledge_tool.execute_path(self.public_db, text), ensure_ascii=False)
@@ -114,6 +115,12 @@ class Conversation:
                 return "知识操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "reminders":
             try:
+                if os.environ.get("PA_REMINDER_REVIEW_ONLY") == "1":
+                    if json.loads(text) == {"action": "preview"}:
+                        from .review_preview import review
+                        with closing(reminder_tool.connect_tasks(self.task_db)) as db:
+                            return json.dumps(review(db, int(time.time())))
+                    return "当前已接入待办复查，可以查询可提醒和待核对的数量。"
                 return json.dumps(reminder_tool.execute_path(self.task_db, session, text), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "提醒操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from . import knowledge_answer, knowledge_queue, knowledge_replay
 from .knowledge_review import valid_label
+from .knowledge_public import PUBLIC_PAIRS
 from .public_brief import BEIJING
 
 SIGNALS = {"missing_source", "first_topic", "correction", "source_conflict", "official_update"}
@@ -69,17 +70,26 @@ def execute(db, raw, now=None):
         topic, version = data.get("topic"), data.get("version")
         if not valid_label(topic) or (version is not None and not valid_label(version)):
             raise ValueError("invalid query labels")
+        if version is not None:
+            ticket = knowledge_queue.claim(db, pair=(topic, version), submitted_only=True, clock=lambda: now)
+            if ticket:
+                knowledge_replay.finish_review(db, ticket, [], clock=lambda: now)
         return knowledge_answer.answer(db, (topic, version), now)
 
     row = validate_source(data, now)
+    if row["topic"] in {pair[0] for pair in PUBLIC_PAIRS.values()}:
+        raise ValueError("use the dedicated product lookup")
+    source = {key: row[key] for key in ("topic", "version", "kind", "url", "published", "finding")}
+    knowledge_replay._validated_rows([source])
     evidence_id = uuid4().hex
     inserted = knowledge_queue.enqueue(db, evidence_id=evidence_id, topic=row["topic"], version=row["version"],
-                                       signal=row["signal"], observed=row["observed"], clock=lambda: now)
-    ticket = knowledge_queue.claim(db, pair=(row["topic"], row["version"]), clock=lambda: now)
+                                       signal=row["signal"], observed=row["observed"], clock=lambda: now, source=source)
+    ticket = knowledge_queue.claim(db, pair=(row["topic"], row["version"]), submitted_only=True, clock=lambda: now)
     if ticket is None:
         return {"status": "queued", "inserted": inserted, "evidence_id": evidence_id}
-    source = {key: row[key] for key in ("topic", "version", "kind", "url", "published", "finding")}
-    result = knowledge_replay.finish_review(db, ticket, [source], clock=lambda: now)
+    result = knowledge_replay.finish_review(db, ticket, [], clock=lambda: now)
+    if evidence_id not in ticket["evidence_ids"]:
+        return {"status": "queued", "inserted": inserted, "evidence_id": evidence_id}
     result["evidence_id"] = evidence_id
     result["inserted"] = inserted
     return result

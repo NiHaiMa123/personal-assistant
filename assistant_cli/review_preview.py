@@ -41,7 +41,11 @@ def main(argv=None):
     parser.add_argument("--db", type=Path)
     args = parser.parse_args(argv)
     try:
-        db = connect(args.db or state_path())
+        if args.db:
+            from .reminder_tool import connect_tasks
+            db = connect_tasks(args.db)
+        else:
+            db = connect(state_path())
         try:
             init(db)
             aggregate = review(db, int(time.time()))

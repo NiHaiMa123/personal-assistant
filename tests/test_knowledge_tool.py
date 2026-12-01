@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from assistant_cli.knowledge_tool import execute, execute_path
+from assistant_cli import knowledge_queue, knowledge_replay
 
 
 class KnowledgeToolTests(unittest.TestCase):
@@ -55,6 +56,25 @@ class KnowledgeToolTests(unittest.TestCase):
             {"action":"record","topic":"x","version":"v1","kind":"official","url":"https://example.com","published":"2026-12-01","finding":"x","private":"yes"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.call(bad)
+
+    def test_late_source_survives_active_foreign_review_and_restart(self):
+        db = sqlite3.connect(self.path)
+        try:
+            knowledge_replay.init(db)
+            knowledge_queue.enqueue(db, evidence_id="earlier", topic="fixture", version="v1",
+                                    signal="first_topic", observed=self.now, clock=lambda: self.now)
+            ticket = knowledge_queue.claim(db, pair=("fixture", "v1"), clock=lambda: self.now)
+            result = self.call({"action":"record", "topic":"fixture", "version":"v1", "kind":"official",
+                                "url":"https://example.com/update", "published":self.now,
+                                "finding":"late source", "signal":"correction"})
+            self.assertEqual(result["status"], "queued")
+            self.assertEqual(ticket["evidence_ids"], ["earlier"])
+            knowledge_replay.finish_review(db, ticket, [], clock=lambda: self.now)
+        finally:
+            db.close()
+        reply = execute_path(self.path, '{"action":"query","topic":"fixture","version":"v1"}', self.now)
+        self.assertEqual(reply["status"], "confirmed")
+        self.assertIn("late source", reply["text"])
 
 
 if __name__ == "__main__":
