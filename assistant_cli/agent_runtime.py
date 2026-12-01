@@ -1,0 +1,169 @@
+"""Run one provider's native agent in the owner's persistent workspace."""
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socketserver
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import tomllib
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOCKET = "/run/pa-owner-agent/agent.sock"
+
+
+def config():
+    override = Path("/etc/pa-owner-agent/brain.toml")
+    path = override if override.exists() else ROOT / "agent/brain.toml"
+    with path.open("rb") as stream:
+        doc = tomllib.load(stream)
+    name = doc["provider"]
+    if name not in ("devin", "claude", "codex"):
+        raise ValueError("unknown agent provider")
+    return name, doc[name]
+
+
+def invoke(workspace, session, prompt):
+    name, options = config()
+    binary = shutil.which(options["binary"])
+    if not binary:
+        return f"VPS 上尚未配置可运行的 {name} CLI。"
+    env = dict(os.environ, PA_OWNER_SESSION=session, PYTHONPATH=str(ROOT))
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        model = ["--model", options["model"]] if options.get("model") else []
+        if name == "devin":
+            source = tmp / "prompt"
+            source.write_text(prompt, encoding="utf-8")
+            args = ["--process-model", "in-process", *model, "--permission-mode", "accept-edits",
+                    "--respect-workspace-trust", "false", "--prompt-file", str(source), "--print"]
+            env.update(XDG_DATA_HOME=str(tmp / "data"), XDG_STATE_HOME=str(tmp / "state"),
+                       XDG_CACHE_HOME=str(tmp / "cache"))
+            login = tmp / "data/devin/credentials.toml"
+            login.parent.mkdir(parents=True)
+            login.symlink_to(Path(env["CREDENTIALS_DIRECTORY"]) / "devin-login")
+        elif name == "claude":
+            args = ["--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "acceptEdits", *model]
+        else:
+            args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "workspace-write",
+                    *model, "--output-last-message", str(tmp / "answer"), "-"]
+        with subprocess.Popen([binary, *args], cwd=workspace, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
+            try:
+                out, err = process.communicate(None if name == "devin" else prompt.encode(), timeout=600)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+                return "这轮执行已超时。文件可能已有改动，接着做之前应先核对。"
+        if process.returncode:
+            if re.search(rb"\b429\b|rate[ _-]?limit|too many requests", err + out, re.I):
+                return f"{name} 暂时限流，请稍后再发。"
+            return f"{name} 未能完成这轮执行。已有改动请先核对。"
+        answer = (tmp / "answer").read_bytes() if name == "codex" else out
+        return answer.decode(errors="replace").strip()[:12000] or "这轮没有返回可确认的结果。"
+
+
+class Runtime:
+    def __init__(self, state):
+        self.state = state
+        self.wake = threading.Event()
+        with closing(self.db()) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS turn(id INTEGER PRIMARY KEY, session TEXT NOT NULL,
+                message TEXT NOT NULL, context TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,
+                created INTEGER NOT NULL)""")
+            db.execute("""UPDATE turn SET state='done',answer='服务在执行中重启，结果待核对。'
+                WHERE state='working'""")
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def db(self):
+        db = sqlite3.connect(self.state / "turns.sqlite", timeout=5)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def submit(self, session, message, context):
+        with closing(self.db()) as db, db:
+            if message in ("新对话", "清空本轮对话"):
+                db.execute("INSERT INTO turn(session,message,context,state,created) VALUES(?,'','','reset',?)",
+                           (session, int(time.time())))
+                return "已开始新对话。工作区文件仍可继续使用。"
+            ident = db.execute("""INSERT INTO turn(session,message,context,state,created)
+                VALUES(?,?,?,'queued',?)""", (session, message, context, int(time.time()))).lastrowid
+        self.wake.set()
+        with closing(self.db()) as db:
+            deadline = time.monotonic() + 37
+            while time.monotonic() < deadline:
+                row = db.execute("SELECT state,answer FROM turn WHERE id=?", (ident,)).fetchone()
+                if row["state"] == "done":
+                    return row["answer"]
+                time.sleep(0.25)
+        return ("我还在处理这条消息。" if row["state"] == "working" else "已收到，会接着上一条处理。") + "可以在这里继续追问。"
+
+    def work(self):
+        while True:
+            with closing(self.db()) as db, db:
+                row = db.execute("SELECT * FROM turn WHERE state='queued' ORDER BY id LIMIT 1").fetchone()
+                if row:
+                    db.execute("UPDATE turn SET state='working' WHERE id=?", (row["id"],))
+            if not row:
+                self.wake.wait(1)
+                self.wake.clear()
+                continue
+            try:
+                answer = self.answer(row)
+            except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as exc:
+                print("agent invocation failed:", type(exc).__name__, flush=True)
+                answer = "这轮助理调用未完成，已有操作结果需要核对。"
+            with closing(self.db()) as db, db:
+                db.execute("UPDATE turn SET state='done',answer=? WHERE id=?", (answer, row["id"]))
+                db.execute("""DELETE FROM turn WHERE session=? AND state='done' AND id NOT IN
+                    (SELECT id FROM turn WHERE session=? AND state='done' ORDER BY id DESC LIMIT 12)""",
+                    (row["session"], row["session"]))
+
+    def answer(self, row):
+        session = row["session"]
+        workspace = self.state / "workspaces" / session
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(self.db()) as db:
+            history = db.execute("""SELECT message,answer FROM turn WHERE session=? AND state='done' AND id<?
+                AND id>COALESCE((SELECT MAX(id) FROM turn WHERE session=? AND state='reset' AND id<?),0)
+                ORDER BY id DESC LIMIT 6""", (session, row["id"], session, row["id"])).fetchall()
+        policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")
+        prompt = policy + "\n\n项目观测与已有出处：\n" + row["context"] + "\n最近对话：\n"
+        prompt += json.dumps([dict(h) for h in reversed(history)], ensure_ascii=False)
+        return invoke(workspace, session, prompt + "\n本人当前消息：\n" + row["message"])
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(5)
+        data = json.loads(self.rfile.readline(65536))
+        session, text = data["session"], data["text"]
+        if not re.fullmatch("[0-9a-f]{64}", session) or not 0 < len(text.encode()) <= 6000:
+            return
+        reply = self.server.runtime.submit(session, text, json.dumps(data.get("context", {}), ensure_ascii=False))
+        self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--state", type=Path, required=True)
+    args = parser.parse_args()
+    if os.geteuid() == 0:
+        parser.error("run under the agent service account")
+    Path(SOCKET).unlink(missing_ok=True)
+    with socketserver.ThreadingUnixStreamServer(SOCKET, Handler) as server:
+        os.chmod(SOCKET, 0o660)
+        server.runtime = Runtime(args.state)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

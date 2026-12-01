@@ -1,4 +1,10 @@
 README.md
+agent/assistant.md
+agent/brain.toml
+assistant_cli/agent_runtime.py
+assistant_cli/owner_tools.py
+deploy/enable-owner-agent.sh
+deploy/systemd/pa-owner-agent.service
 assistant_cli/__init__.py
 assistant_cli/__main__.py
 assistant_cli/backup.py

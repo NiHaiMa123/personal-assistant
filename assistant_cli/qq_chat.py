@@ -22,6 +22,7 @@ from .dialogue_policy import read_question
 from .public_brief import BEIJING, RELEASE_SOURCES
 from .swe_gate import MODEL_ID, TURN_TIMEOUT
 from .turn_preview import answer_text, previous_release_answer, queue_missing
+from .owner_tools import exchange
 
 SOCKET = "/run/pa-qq-chat/chat.sock"
 OFFLINE = "这次没有连上聊天模型，请稍后再发一条。"
@@ -81,8 +82,40 @@ class Conversation:
         self.turns = deque(maxlen=6)
         self.touched = 0
         self.inbox = os.environ.get("PA_GOAL_INBOX")
+        self.agent_socket = os.environ.get("PA_OWNER_AGENT_SOCKET")
+
+    def tool(self, session, name, text):
+        if name == "progress":
+            return json.dumps(project_context(), ensure_ascii=False)
+        if name == "orders" and self.inbox:
+            rows = project_requests.recent(self.inbox, session)
+            for row in rows:
+                row["result"] = dev_session.redact(row["result"], 1200)
+            return json.dumps(rows, ensure_ascii=False)
+        if name == "project-message" and self.inbox and 0 < len(text) <= 1800 and not dev_session.contains_secret(text):
+            ident = project_requests.submit(self.inbox, session, text, text)
+            return "已排队，工作单编号 " + ident[:8]
+        if name == "lookup":
+            _, product, offline = read_question(text)
+            selection = knowledge_answer.question(text)
+            if product or selection:
+                with closing(sqlite3.connect(self.public_db, timeout=10)) as knowledge:
+                    return public_reply(knowledge, product, selection, offline)
+            return "来源目录暂无对应条目。"
+        return "这项调用未执行。"
 
     def reply(self, session, text):
+        if self.agent_socket:
+            if len(text.encode()) > 6000:
+                return "这条消息太长，请分开发。"
+            if dev_session.contains_secret(text) or re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_)[A-Za-z0-9_-]{16,}", text):
+                return "这条消息里可能有密钥。请删去后再发。"
+            context = {"project": project_context()}
+            _, product, offline = read_question(text)
+            if product or knowledge_answer.question(text):
+                context["verified_answer"] = self.tool(session, "lookup", text)
+                context["offline"] = offline
+            return exchange(self.agent_socket, {"session": session, "text": text, "context": context})
         if session != self.session or time.monotonic() - self.touched >= 1800 or text in ("新对话", "清空本轮对话"):
             self.turns.clear()
             self.session = session
@@ -148,6 +181,12 @@ class Handler(socketserver.StreamRequestHandler):
         self.request.settimeout(5)
         try:
             data = json.loads(self.rfile.readline(16384))
+            if (isinstance(data, dict) and set(data) == {"session", "tool", "text"}
+                    and isinstance(data["session"], str) and re.fullmatch("[0-9a-f]{64}", data["session"])
+                    and isinstance(data["text"], str) and len(data["text"].encode()) <= 6000):
+                reply = self.server.conversation.tool(data["session"], data["tool"], data["text"])
+                self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
+                return
             if (not isinstance(data, dict) or set(data) != {"session", "text"}
                     or not isinstance(data["session"], str) or not re.fullmatch("[0-9a-f]{64}", data["session"])
                     or not isinstance(data["text"], str) or not data["text"].strip()):
