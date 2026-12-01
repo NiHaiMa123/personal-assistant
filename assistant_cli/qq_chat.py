@@ -16,7 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, project_control
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -134,6 +134,11 @@ class Conversation:
                 return json.dumps(follow_tool.execute_paths(text, state=self.follow_db, knowledge=self.public_db), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "关注操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
+        if name == "follow-delivery":
+            try:
+                return json.dumps(follow_delivery.execute_paths(text, state=self.follow_db, knowledge=self.public_db), ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                return "关注投递操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "location":
             path = os.environ.get("PA_LOCATION_DB")
             return location_tool.reply(path) if path else "手机位置还未接入。"

@@ -1,0 +1,9 @@
+[Unit]
+Description=Send public follow-up changes shortly after source review
+
+[Timer]
+OnCalendar=*-*-* *:05/15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

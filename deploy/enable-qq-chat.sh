@@ -37,7 +37,7 @@ systemctl is-enabled --quiet pa-qq-chat.service 2>/dev/null && enabled=yes
 if [ "${2:-}" = model-only ]; then test "$active" = yes; fi
 sudo -n install -d -m 0755 "$release" "$release/assistant_cli" "$release/deploy"
 sudo -n install -m 0644 assistant_cli/*.py "$release/assistant_cli/"
-sudo -n install -m 0644 deploy/qq_chat_probe.py "$release/deploy/"
+sudo -n install -m 0644 deploy/qq_chat_probe.py deploy/qq_digest.py deploy/qq_follow_send.py "$release/deploy/"
 sed "s|@RELEASE@|$release|g" deploy/systemd/pa-qq-chat.service > "$tmp/unit"
 changed=yes
 sudo -n install -m 0644 "$tmp/unit" "$unit"

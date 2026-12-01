@@ -16,6 +16,7 @@ assistant_cli/context.py
 assistant_cli/conversation_evidence.py
 assistant_cli/daily_brief.py
 assistant_cli/follow_tool.py
+assistant_cli/follow_delivery.py
 assistant_cli/devin_canary.py
 assistant_cli/dev_session.py
 assistant_cli/dialogue_policy.py
@@ -70,6 +71,8 @@ deploy/dialogue_samples.py
 deploy/offhost_restore.py
 deploy/qq_digest.py
 deploy/qq_task_remind.py
+deploy/qq_follow_send.py
+deploy/follow_delivery_oneshot.py
 deploy/qq_dialogue_oneshot.py
 deploy/devin_session_oneshot.py
 deploy/project_control_oneshot.py
@@ -79,6 +82,7 @@ deploy/enable-qq-devin.sh
 deploy/enable-qq-knowledge.sh
 deploy/enable-qq-reminders.sh
 deploy/enable-qq-reminder-titles.sh
+deploy/enable-qq-follow-send.sh
 deploy/enable-review-store.sh
 deploy/qq_chat_probe.py
 deploy/systemd/pa-qq-devin.service
@@ -107,6 +111,8 @@ deploy/systemd/pa-qq-digest-send.service
 deploy/systemd/pa-qq-publish.service.d/daily-send.conf
 deploy/systemd/pa-qq-publish.service
 deploy/systemd/pa-qq-task-remind.service
+deploy/systemd/pa-qq-follow-send.service
+deploy/systemd/pa-qq-follow-send.timer
 deploy/systemd/pa-task-review.service
 deploy/systemd/pa-qq-task-remind.timer
 deploy/systemd/pa-task-review.timer
@@ -155,3 +161,4 @@ tests/test_task_migration.py
 tests/test_turn_preview.py
 tests/test_ops_tool.py
 tests/test_follow_tool.py
+tests/test_follow_delivery.py
