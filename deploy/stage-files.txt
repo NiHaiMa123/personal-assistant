@@ -43,6 +43,7 @@ assistant_cli/reset_sources.py
 assistant_cli/review_preview.py
 assistant_cli/swe_gate.py
 assistant_cli/task_calendar.py
+assistant_cli/task_migration.py
 assistant_cli/tasks.py
 assistant_cli/turn_preview.py
 deploy/check-encrypted-restore.sh
@@ -68,6 +69,7 @@ deploy/enable-qq-dialogue.sh
 deploy/enable-qq-chat.sh
 deploy/enable-qq-devin.sh
 deploy/enable-qq-knowledge.sh
+deploy/enable-qq-reminders.sh
 deploy/qq_chat_probe.py
 deploy/systemd/pa-qq-devin.service
 deploy/systemd/pa-qq-chat.service
@@ -130,4 +132,5 @@ tests/test_reminder_tool.py
 tests/test_review_preview.py
 tests/test_swe_gate.py
 tests/test_tasks.py
+tests/test_task_migration.py
 tests/test_turn_preview.py
