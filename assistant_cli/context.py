@@ -22,9 +22,11 @@ def build_context(db, *, scope, query, now, focus=None, prior=False, as_of=None,
         raise ValueError("cannot fetch evidence from the future")
     at = now if as_of is None else as_of
     # The caller selects the project; this function never searches another scope.
-    rows = db.execute("""SELECT id,kind,key,value,source,since,superseded,expires FROM memory
+    rows = db.execute("""SELECT * FROM memory
         WHERE scope=? AND since<=? AND (superseded IS NULL OR superseded>?)
         AND (expires IS NULL OR expires>?)""", (scope,at,at,at)).fetchall()
+    from .memory_ops import effective_rows
+    rows = effective_rows(rows, at)
     searchable = [r for r in rows if r["kind"] not in {"alias","subscription","feedback"}]
     needle = norm(query)
     keys = {r["key"] for r in searchable if norm(r["key"]) and norm(r["key"]) in needle}
@@ -57,7 +59,7 @@ def build_context(db, *, scope, query, now, focus=None, prior=False, as_of=None,
         if len(packet["evidence"]) >= MAX_ITEMS:
             packet["omitted"] += 1
             continue
-        packet["evidence"].append(dict(row))
+        packet["evidence"].append({k: row[k] for k in ("id","kind","key","value","source","since","superseded","expires")})
         packet["status"] = "evidence_found"
         # Reserve space for omission counters and avoid partial facts.
         if len(encode(packet).encode("utf-8")) > max_bytes - 16:

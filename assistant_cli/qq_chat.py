@@ -16,7 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context, memory_tool
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -165,6 +165,18 @@ class Conversation:
         if name == "location":
             path = os.environ.get("PA_LOCATION_DB")
             return location_tool.reply(path) if path else "手机位置还未接入。"
+        if name == "memory":
+            try:
+                result = memory_tool.execute_path(self.memory_db, session, self.owner_scope, text)
+                if isinstance(result, dict) and result.get("reset_required") and self.agent_socket:
+                    try:
+                        exchange(self.agent_socket, {"session": session, "reset_history": True}, timeout=5)
+                        result["conversation_reset"] = True
+                    except (OSError, ValueError):
+                        result["conversation_reset"] = False
+                return json.dumps(result, ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                return "记忆操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "profile":
             try:
                 data = json.loads(text or "{}")
@@ -241,10 +253,21 @@ class Conversation:
             if not images and (product or knowledge_answer.question(text)):
                 context["verified_answer"] = self.tool(session, "lookup", text)
                 context["offline"] = offline
+            context["memory"] = memory_tool.context_path(self.memory_db, self.owner_scope, text)
+            if message_id:
+                try:
+                    memory_tool.record_event_path(self.memory_db, scope=self.owner_scope, message_id=message_id,
+                                                  session=session, content=text, attachments=[], now=int(time.time()))
+                except (OSError, sqlite3.Error, ValueError):
+                    context["memory_event"] = "unrecorded"
             packet = {"session": session, "text": text, "context": context, "message_id": message_id}
             if images:
                 packet["images"] = images
             answer = exchange(self.agent_socket, packet, timeout=105) if images else exchange(self.agent_socket, packet)
+            try:
+                memory_tool.extract_path(self.memory_db, self.owner_scope)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
             return self.render_local(session, answer)
         if images:
             return "当前主脑尚未接通图片入口。"

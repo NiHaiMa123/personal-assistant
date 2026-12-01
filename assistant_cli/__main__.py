@@ -74,6 +74,8 @@ def connect(path):
     except sqlite3.OperationalError as exc:
         if "no such module" not in str(exc) and "no such tokenizer" not in str(exc):
             raise
+    from .memory_ops import ensure
+    ensure(db)
     return db
 
 def remember(db, *, scope, kind, key, value, source, now, expires=None):
@@ -84,7 +86,10 @@ def remember(db, *, scope, kind, key, value, source, now, expires=None):
     # Start the write transaction before reading current state.
     db.execute("BEGIN IMMEDIATE")
     with db:
-        return write_memory_version(db, scope, kind, key, value, source, now, expires)
+        ident = write_memory_version(db, scope, kind, key, value, source, now, expires)
+    from .memory_ops import flush_index
+    flush_index(db, scope)
+    return ident
 
 
 def write_memory_version(db, scope, kind, key, value, source, now, expires):
@@ -97,8 +102,12 @@ def write_memory_version(db, scope, kind, key, value, source, now, expires):
         return old["id"]
     if old:
         db.execute("UPDATE memory SET superseded=? WHERE id=?", (now, old["id"]))
-    return db.execute("""INSERT INTO memory(scope,kind,key,value,source,since,expires)
-                        VALUES(?,?,?,?,?,?,?)""", (scope,kind,key,value,source,now,expires)).lastrowid
+    ident = db.execute("""INSERT INTO memory(scope,kind,key,value,source,since,expires,valid_from,valid_to,
+                        record_role,assertion) VALUES(?,?,?,?,?,?,?,?,?,'baseline','legacy')""",
+                       (scope,kind,key,value,source,now,expires,now,expires)).lastrowid
+    from .memory_ops import bump
+    bump(db,scope,ident,"write",None,now)
+    return ident
 
 def recall(db, *, scope, query, now, limit=5):
     terms = list(dict.fromkeys(query.casefold().split()))[:8]
@@ -121,6 +130,8 @@ def recall(db, *, scope, query, now, limit=5):
             eligible = db.execute(sql,args)
     else:
         eligible = db.execute(sql,args)
+    from .memory_ops import effective_rows
+    eligible = effective_rows(eligible, now)
     links = []
     for row in eligible:
         haystack = (row["key"]+" "+row["value"]).casefold()

@@ -289,7 +289,24 @@ class Runtime:
                 AND t.id>COALESCE((SELECT MAX(id) FROM turn WHERE session=? AND state='reset' AND id<?),0))
                 ORDER BY position""", (session, row["id"], row["id"], int(time.time())-1800, session, row["id"])).fetchall()
         policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")
-        prompt = policy + "\n\n项目观测与已有出处：\n" + row["context"] + "\n最近对话：\n"
+        workspace_index = []
+        for base, dirs, files in os.walk(workspace):
+            depth = len(Path(base).relative_to(workspace).parts)
+            if depth >= 2:
+                dirs[:] = []
+                continue
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".git"))[:12]
+            for name in sorted(files)[:20]:
+                try:
+                    item = (Path(base) / name)
+                    workspace_index.append({"path": str(item.relative_to(workspace)), "bytes": item.stat().st_size,
+                                            "mtime": int(item.stat().st_mtime)})
+                except OSError:
+                    pass
+            if len(workspace_index) >= 80:
+                break
+        prompt = policy + "\n\n项目观测与已有出处：\n" + row["context"] + "\n工作区索引：\n"
+        prompt += json.dumps(workspace_index, ensure_ascii=False) + "\n最近对话：\n"
         prompt += json.dumps([dict(h) for h in reversed(history)], ensure_ascii=False)
         prompt += "\n本人当前消息：\n" + row["message"]
         control = {"process": None, "paused": False, "pause_extension": 0, "cancelled": False}

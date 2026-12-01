@@ -31,6 +31,8 @@ assistant_cli/knowledge_tool.py
 assistant_cli/location_share.py
 assistant_cli/location_tool.py
 assistant_cli/media_captions.py
+assistant_cli/memory_ops.py
+assistant_cli/memory_tool.py
 assistant_cli/phone_location.py
 assistant_cli/location_pairing.py
 assistant_cli/profile.py
@@ -166,5 +168,6 @@ tests/test_turn_preview.py
 tests/test_unified_ingress.py
 tests/test_ops_tool.py
 tests/test_owner_context.py
+tests/test_memory_ops.py
 tests/test_follow_tool.py
 tests/test_follow_delivery.py

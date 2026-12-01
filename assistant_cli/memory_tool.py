@@ -1,0 +1,78 @@
+"""Owner-scoped memory JSON front door used by the unified QQ assistant."""
+from contextlib import closing
+from datetime import datetime
+import json
+import sqlite3
+import time
+
+from .__main__ import connect
+from .dev_session import contains_secret
+from .memory_ops import write_fact, search, forget, record_event, extract_one, revision_state
+from .public_brief import BEIJING
+
+ACTIONS={"query","write","forget","extract"}
+
+def parse_time(value,now):
+    if value is None: return None
+    if type(value) is int: return value
+    if not isinstance(value,str): raise ValueError("time must be unix seconds or Beijing YYYY-MM-DD HH:MM")
+    text=value.strip()
+    for fmt in ("%Y-%m-%d %H:%M","%Y-%m-%dT%H:%M","%Y-%m-%d"):
+        try:
+            point=datetime.strptime(text,fmt).replace(tzinfo=BEIJING)
+            return int(point.timestamp())
+        except ValueError: pass
+    raise ValueError("time must be unix seconds or Beijing YYYY-MM-DD HH:MM")
+
+def execute(db,session,scope,raw,now=None):
+    now=int(time.time()) if now is None else int(now)
+    if not isinstance(session,str) or len(session)<8: raise ValueError("invalid owner session")
+    if len(raw)>1800 or contains_secret(raw): raise ValueError("memory instruction is too large or sensitive")
+    try: data=json.loads(raw)
+    except (TypeError,ValueError): raise ValueError("memory instructions must be one JSON object") from None
+    if not isinstance(data,dict) or data.get("action") not in ACTIONS: raise ValueError("unsupported memory action")
+    action=data["action"]
+    if action=="query":
+        if set(data)-{"action","query","limit","at"}: raise ValueError("invalid memory query fields")
+        limit=data.get("limit",8)
+        if type(limit) is not int or not 1<=limit<=12: raise ValueError("invalid memory query limit")
+        at=parse_time(data.get("at"),now) or now
+        rows=search(db,scope=scope,query=str(data.get("query",""))[:500],now=at,limit=limit)
+        return {"status":"ok","scope":scope,"at":at,"records":rows,**revision_state(db,scope)}
+    if action=="extract":
+        return extract_one(db,scope=scope,worker="qq-"+session[:12],now=now)
+    if action=="write":
+        allowed={"action","kind","key","value","role","valid_from","valid_to","source_message_id","assertion"}
+        if set(data)-allowed: raise ValueError("invalid memory write fields")
+        role=data.get("role","baseline")
+        ident=write_fact(db,scope=scope,kind=str(data.get("kind","")),key=str(data.get("key","")),
+            value=str(data.get("value","")),source="本人 QQ 陈述",now=now,
+            valid_from=parse_time(data.get("valid_from"),now),valid_to=parse_time(data.get("valid_to"),now),role=role,
+            source_message_id=data.get("source_message_id"),source_session=session,
+            assertion=data.get("assertion","owner_statement"),operation="write")
+        return {"status":"ok","id":ident,**revision_state(db,scope)}
+    allowed={"action","record_ids","key","fragment","source_message_id"}
+    if set(data)-allowed: raise ValueError("invalid memory forget fields")
+    if not any(data.get(k) for k in ("record_ids","key","fragment","source_message_id")):
+        raise ValueError("choose the memory to forget")
+    return forget(db,scope=scope,now=now,record_ids=data.get("record_ids") or (),key=data.get("key"),
+                  fragment=data.get("fragment"),source_message_id=data.get("source_message_id"))
+
+def execute_path(path,session,scope,raw,now=None):
+    with closing(connect(path)) as db:
+        return execute(db,session,scope,raw,now)
+
+def context_path(path,scope,query,now=None,limit=6):
+    now=int(time.time()) if now is None else int(now)
+    try:
+        with closing(connect(path)) as db:
+            return {"available":True,"records":search(db,scope=scope,query=query,now=now,limit=limit),**revision_state(db,scope)}
+    except (OSError,sqlite3.Error,ValueError):
+        return {"available":False,"records":[]}
+
+def record_event_path(path,**kw):
+    with closing(connect(path)) as db: record_event(db,**kw)
+
+def extract_path(path,scope,now=None):
+    now=int(time.time()) if now is None else int(now)
+    with closing(connect(path)) as db: return extract_one(db,scope=scope,worker="qq-chat",now=now)
