@@ -22,6 +22,7 @@ from .dialogue_policy import read_question
 from .public_brief import BEIJING, RELEASE_SOURCES
 from .swe_gate import MODEL_ID, TURN_TIMEOUT
 from .turn_preview import answer_text, previous_release_answer, queue_missing
+from .__main__ import state_path
 from .owner_tools import exchange
 
 SOCKET = "/run/pa-qq-chat/chat.sock"
@@ -150,6 +151,11 @@ class Conversation:
             if dev_session.contains_secret(text) or re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_)[A-Za-z0-9_-]{16,}", text):
                 return "这条消息里可能有密钥。请删去后再发。"
             context = {"project": project_context()}
+            follow_state = os.environ.get("PA_FOLLOW_STATE")
+            followups = follow_tool.pending_all_paths(follow_state or state_path(), self.public_db,
+                                                      os.environ.get("PA_FOLLOW_SCOPE", "owner-c2c"))
+            if followups:
+                context["followups"] = followups
             _, product, offline = read_question(text)
             if product or knowledge_answer.question(text):
                 context["verified_answer"] = self.tool(session, "lookup", text)
