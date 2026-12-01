@@ -1,0 +1,21 @@
+[Unit]
+Description=Private terminal for the personal-assistant development goal
+After=network-online.target
+
+[Service]
+User=pa-brain
+WorkingDirectory=@ROOT@/repo
+Environment=HOME=@ROOT@/home XDG_DATA_HOME=@ROOT@/data XDG_CONFIG_HOME=@ROOT@/config XDG_STATE_HOME=@ROOT@/state XDG_CACHE_HOME=@ROOT@/cache LANG=C.UTF-8
+ExecStart=/usr/bin/tmux -f /dev/null -S @ROOT@/control.sock -D
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
+ReadWritePaths=@ROOT@
+InaccessiblePaths=-/opt/personal-assistant -/var/lib/pa-qq -/var/lib/pa-qq-memory -/var/lib/pa-qq-chat -/etc/ssh -/run/pa-qq-chat -/var/lib/pa-brain/.ssh
+TemporaryFileSystem=/var/lib/pa-brain/.local/share/devin:ro
+BindReadOnlyPaths=/var/lib/pa-brain/.local/share/devin/credentials.toml:@ROOT@/data/devin/credentials.toml

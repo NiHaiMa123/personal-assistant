@@ -1,0 +1,23 @@
+[Unit]
+Description=Recover the personal-assistant project terminal and expose its progress
+Requires=@TERMINAL@
+After=@TERMINAL@
+PartOf=@TERMINAL@
+
+[Service]
+User=pa-brain
+WorkingDirectory=@ROOT@/repo
+ExecStart=/usr/bin/python3 -B /usr/local/lib/pa-project-goal/watch.py @ROOT@ @SESSION@ @BINARY@ /run/pa-project-goal/status.json
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=pa-project-goal
+RuntimeDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+InaccessiblePaths=-/opt/personal-assistant -/etc/ssh -/var/lib/pa-qq -/var/lib/pa-qq-memory -/var/lib/pa-qq-chat -/var/lib/pa-brain/.local/share/devin
+
+[Install]
+WantedBy=multi-user.target

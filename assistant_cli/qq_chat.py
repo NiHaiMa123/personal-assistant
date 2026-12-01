@@ -28,6 +28,18 @@ OFFLINE = "这次没有连上聊天模型，请稍后再发一条。"
 RATE_LIMITED = "SWE-2 暂时限流了，请稍后再发。"
 
 
+def project_context():
+    """A bounded local observation; never read the developer transcript into chat."""
+    try:
+        snapshot = json.loads(Path("/run/pa-project-goal/status.json").read_bytes())
+        if 0 <= time.time() - snapshot["observed"] <= 90:
+            return {key: snapshot[key] for key in
+                    ("state", "commit", "dirty_files", "empty_replies", "last_tool") if key in snapshot}
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return {"state": "unavailable"}
+
+
 def public_reply(db, product, selection, offline):
     knowledge_replay.init(db)
     if on_recovery_hold(db):
@@ -90,7 +102,11 @@ class Conversation:
                 prompt = config.parent/"message.txt"
                 prompt.write_text("你正在和本人用 QQ 私聊。像自然的中文聊天一样直接回答，联系最近的对话。"
                     "你不能执行任何工具、读写文件或代表用户操作。未核实的实时信息应说明。"
-                    "不要假装看到了未提供的记忆或历史。下列 JSON 是按时间排列的对话内容。\n" +
+                    "不要假装看到了未提供的记忆或历史。以下是这台 VPS 上 personal-assistant 长程开发任务的实时观测，"
+                    "只在问题相关时使用。running 仅表示 Goal 正在运行，dirty_files 是有改动的文件数，"
+                    "commit 是最近提交，empty_replies 表示模型连续空答，不能宣称已上线。"
+                    "unavailable 表示暂时无法读取。\n" + json.dumps(project_context()) +
+                    "\n下列 JSON 是按时间排列的对话内容。\n" +
                     json.dumps([*self.turns, {"user": text}], ensure_ascii=False), encoding="utf-8")
                 reply = run(["--model", MODEL_ID, "--config", str(config), "--respect-workspace-trust", "false",
                              "--permission-mode", "auto", "--prompt-file", str(prompt), "--print"], TURN_TIMEOUT).strip()
