@@ -21,6 +21,7 @@ After=network-online.target
 User=pa-brain
 WorkingDirectory=$root/repo
 Environment=PA_PROJECT_ROOT=$root HOME=$root/home XDG_CONFIG_HOME=$root/config XDG_STATE_HOME=$root/state XDG_DATA_HOME=$root/data XDG_CACHE_HOME=$root/cache LANG=C.UTF-8 TERM=xterm-256color
+BindReadOnlyPaths=/var/lib/pa-brain/.local/share/devin/credentials.toml:$root/data/devin/credentials.toml
 ExecStart=/usr/bin/python3 -B $lib/abcd_terminals.py $role
 KillMode=control-group
 TimeoutStopSec=15
