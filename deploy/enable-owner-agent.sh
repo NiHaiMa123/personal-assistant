@@ -14,6 +14,12 @@ tmp=$(mktemp -d)
 changed=no
 finish() {
     if [ "$changed" = yes ]; then
+        sudo -n systemctl stop pa-owner-agent.service || true
+        if sudo -n test -L "$migration/dynamic-state-link"; then
+            if sudo -n test -d "$state"; then sudo -n mv -T "$state" "$migration/failed-fixed-state"; fi
+            sudo -n mv -T "$migration/dynamic-state-link" "$state"
+        fi
+        if [ "${created_user:-no}" = yes ]; then sudo -n userdel pa-owner-agent; fi
         if [ -f "$tmp/previous-unit" ]; then sudo -n install -m 0644 "$tmp/previous-unit" "$unit" 2>/dev/null || true; fi
         sudo -n systemctl daemon-reload 2>/dev/null || true
         sudo -n systemctl start pa-owner-agent.service 2>/dev/null || true
@@ -54,14 +60,16 @@ except Exception:
 PY
 )
 [ "$busy" = 0 ]
-sudo -n systemctl stop pa-owner-agent.service 2>/dev/null || true
+sudo -n systemctl stop pa-owner-agent.service
+changed=yes
 # Wait for systemd to release the dynamic identity before creating the fixed account.
 for _ in $(seq 1 20); do
     getent passwd pa-owner-agent >/dev/null || break
     sudo -n test ! -d /run/systemd/dynamic-uid 2>/dev/null || sleep 1
 done
 if ! getent passwd pa-owner-agent >/dev/null; then
-    sudo -n useradd --system --home-dir "$state" --shell /usr/sbin/nologin pa-owner-agent
+    sudo -n useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin pa-owner-agent
+    created_user=yes
 fi
 sudo -n install -d -m 0700 "$migration"
 {
@@ -73,7 +81,7 @@ sudo -n install -d -m 0700 "$migration"
 if [ -e "$state" ] || [ -L "$state" ]; then
     sudo -n cp -a "$state" "$migration/state-backup" 2>/dev/null || sudo -n cp -a "$state/" "$migration/state-backup"
 fi
-real=$(readlink -f "$state" 2>/dev/null || printf '')
+real=$(sudo -n readlink -f "$state")
 case "$real" in
     /var/lib/private/pa-owner-agent)
         sudo -n install -d -m 0700 "$migration/fixed-state"
@@ -90,10 +98,10 @@ vendor=${binary%/bin/devin}
 sudo -n install -d -m 0755 "$code/agent" "$code/assistant_cli"
 sudo -n install -m 0644 assistant_cli/*.py "$code/assistant_cli/"
 sudo -n install -m 0644 agent/assistant.md agent/brain.toml "$code/agent/"
-sed -e "s|@CODE@|$code|g" -e "s|@VENDOR@|$vendor|g" deploy/systemd/pa-owner-agent.service > "$tmp/unit"
-sudo -n systemd-analyze verify "$tmp/unit"
+sed -e "s|@CODE@|$code|g" -e "s|@VENDOR@|$vendor|g" deploy/systemd/pa-owner-agent.service > "$tmp/pa-owner-agent.service"
+sudo -n systemd-analyze verify "$tmp/pa-owner-agent.service"
 changed=yes
-sudo -n install -m 0644 "$tmp/unit" "$unit"
+sudo -n install -m 0644 "$tmp/pa-owner-agent.service" "$unit"
 sudo -n systemctl daemon-reload
 sudo -n systemctl restart pa-owner-agent.service
 for _ in $(seq 1 15); do
@@ -109,4 +117,5 @@ sudo -n install -m 0644 "$tmp/agent.conf" "$dir/owner-agent.conf"
 sudo -n systemctl daemon-reload
 changed=no
 sh deploy/enable-qq-chat.sh "$revision" model-only
+sh deploy/enable-qq-dialogue.sh "$revision" --chat --images --profile
 printf 'Owner agent active as fixed account pa-owner-agent; migration record %s.\n' "$migration"

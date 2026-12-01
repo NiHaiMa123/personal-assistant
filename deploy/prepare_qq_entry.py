@@ -29,6 +29,9 @@ def _open_owner_entry(action):
             continue
         if _report_guard(node):
             removed_report = True
+            # A paired gateway must never fall through to the pairing branch.
+            node.body = [ast.Return(value=ast.Constant(None))]
+            kept.append(node)
             continue
         kept.append(node)
     action.body = kept
