@@ -75,6 +75,7 @@ deploy/enable-qq-chat.sh
 deploy/enable-qq-devin.sh
 deploy/enable-qq-knowledge.sh
 deploy/enable-qq-reminders.sh
+deploy/enable-review-store.sh
 deploy/qq_chat_probe.py
 deploy/systemd/pa-qq-devin.service
 deploy/systemd/pa-qq-chat.service

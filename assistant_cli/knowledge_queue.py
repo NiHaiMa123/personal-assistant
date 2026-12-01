@@ -46,10 +46,13 @@ def init(db):
             WHERE job_id IS NULL;
         CREATE INDEX IF NOT EXISTS knowledge_members
             ON knowledge_evidence(job_id, evidence_id) WHERE job_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS knowledge_submitted_source (
+            evidence_id TEXT PRIMARY KEY REFERENCES knowledge_evidence(evidence_id), payload TEXT NOT NULL
+        );
     """)
 
 
-def enqueue(db, *, evidence_id, topic, version, signal, observed, valid_until=None, clock=time.time):
+def enqueue(db, *, evidence_id, topic, version, signal, observed, valid_until=None, clock=time.time, source=None):
     """Import one eligible signal. Replaying a stable ID is a no-op."""
     if not all(valid_label(label) for label in (evidence_id, topic, version)):
         raise ValueError("expected short printable evidence ID, topic and version")
@@ -76,6 +79,9 @@ def enqueue(db, *, evidence_id, topic, version, signal, observed, valid_until=No
             INSERT INTO knowledge_evidence(evidence_id, topic, version, signal, observed, priority)
             VALUES (?, ?, ?, ?, ?, ?)
         """, (evidence_id, *fields, SIGNAL_PRIORITY[signal]))
+        if source is not None:
+            db.execute("INSERT INTO knowledge_submitted_source VALUES(?,?)",
+                       (evidence_id, json.dumps(source, ensure_ascii=False)))
         return True
 
 
@@ -85,7 +91,7 @@ def _members(db, job_id):
     """, (job_id,))]
 
 
-def claim(db, *, now=None, pair=None, clock=time.time):
+def claim(db, *, now=None, pair=None, clock=time.time, submitted_only=False):
     """Retry an expired batch first, or freeze up to BATCH_SIZE pending IDs."""
     db.execute("BEGIN IMMEDIATE")
     with db:
@@ -95,9 +101,13 @@ def claim(db, *, now=None, pair=None, clock=time.time):
             return None
         pair_filter = "" if pair is None else " AND topic=? AND version=?"
         args = () if pair is None else pair
+        source_filter = " AND evidence_id IN (SELECT evidence_id FROM knowledge_submitted_source)" if submitted_only else ""
+        retry_filter = """ AND NOT EXISTS (SELECT 1 FROM knowledge_evidence e
+            WHERE e.job_id=knowledge_job.id AND e.evidence_id NOT IN
+            (SELECT evidence_id FROM knowledge_submitted_source))""" if submitted_only else ""
         retry = db.execute("""
             SELECT id, topic, version FROM knowledge_job
-            WHERE completed IS NULL AND lease_until<=?""" + pair_filter +
+            WHERE completed IS NULL AND lease_until<=?""" + pair_filter + retry_filter +
             " ORDER BY lease_until, id LIMIT 1", (now, *args)).fetchone()
         token = uuid4().hex
         deadline = now + LEASE_SECONDS
@@ -111,7 +121,7 @@ def claim(db, *, now=None, pair=None, clock=time.time):
                 WHERE e.job_id IS NULL AND e.observed<=? AND NOT EXISTS (
                     SELECT 1 FROM knowledge_job j WHERE j.topic=e.topic
                     AND j.version=e.version AND j.completed IS NULL
-                )""" + pair_filter + """
+                  )""" + pair_filter + source_filter + """
                 ORDER BY e.priority, e.observed DESC, e.topic, e.version, e.evidence_id LIMIT 1
             """, (now, *args)).fetchone()
             if selected is None:
@@ -123,7 +133,7 @@ def claim(db, *, now=None, pair=None, clock=time.time):
             db.execute("""
                 UPDATE knowledge_evidence SET job_id=? WHERE evidence_id IN (
                     SELECT evidence_id FROM knowledge_evidence
-                    WHERE topic=? AND version=? AND job_id IS NULL AND observed<=?
+                    WHERE topic=? AND version=? AND job_id IS NULL AND observed<=?""" + source_filter + """
                     ORDER BY priority, observed DESC, evidence_id LIMIT ?
                 )
             """, (job_id, topic, version, now, BATCH_SIZE))

@@ -116,6 +116,9 @@ def finish_review(db, ticket, rows, *, clock=time.time, resolve_checked=None):
             return {"status": "lost_claim"}
         if tuple(job[1:]) != (topic, version):
             raise ValueError("claim belongs to a different topic or version")
+        submitted = db.execute("""SELECT s.payload FROM knowledge_submitted_source s
+            JOIN knowledge_evidence e USING(evidence_id) WHERE e.job_id=?""", (job[0],))
+        sources.extend(_validated_rows([json.loads(r[0]) for r in submitted]))
         for row in sources:
             if (row["topic"], row["version"]) != (topic, version):
                 raise ValueError("source belongs to a different topic or version")

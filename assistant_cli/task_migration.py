@@ -28,6 +28,7 @@ def migrate_tasks(source, target):
     counts = {}
     src = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=5)
     try:
+        src.execute("BEGIN")
         dst = connect_tasks(target)
         try:
             with dst:

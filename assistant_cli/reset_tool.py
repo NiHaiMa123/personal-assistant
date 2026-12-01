@@ -26,6 +26,8 @@ def execute(db, raw, now=None):
         event_type = data.get("event_type", "unspecified")
         if product not in PRODUCTS or not valid_label(cycle) or event_type not in EVENT_TYPES:
             raise ValueError("invalid reset query")
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reset_intake_mode'").fetchone():
+            return {"mode": "empty", "current": None, "context_gaps": 0, "missing_parent_ids": []}
         return show(db, product, cycle, event_type, REGISTRY, clock=lambda: now)
     if set(data) != {"action", "post"} or not isinstance(data["post"], dict):
         raise ValueError("record accepts exactly one post object")
