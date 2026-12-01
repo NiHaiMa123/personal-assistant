@@ -73,11 +73,16 @@ def invoke(workspace, session, prompt, images=(), *, previous=False, control=Non
                 "Read(**/turns.sqlite*)"]}}), encoding="utf-8")
             args = ["--process-model", "in-process", *model, "--config", str(permissions), "--permission-mode", "smart",
                     "--respect-workspace-trust", "false", "--prompt-file", str(source), "--print"]
-            env.update(XDG_DATA_HOME=str(tmp / "data"), XDG_STATE_HOME=str(tmp / "state"),
-                       XDG_CACHE_HOME=str(tmp / "cache"))
-            login = tmp / "data/devin/credentials.toml"
-            login.parent.mkdir(parents=True)
-            login.symlink_to(Path(env["CREDENTIALS_DIRECTORY"]) / "devin-login")
+            provider_state = workspace / ".provider-state" / "devin"
+            for child in ("data", "state", "cache"):
+                (provider_state / child).mkdir(mode=0o700, parents=True, exist_ok=True)
+            env.update(XDG_DATA_HOME=str(provider_state / "data"), XDG_STATE_HOME=str(provider_state / "state"),
+                       XDG_CACHE_HOME=str(provider_state / "cache"))
+            login = provider_state / "data/devin/credentials.toml"
+            login.parent.mkdir(parents=True, exist_ok=True)
+            if login.is_symlink() or not login.exists():
+                login.unlink(missing_ok=True)
+                login.symlink_to(Path(env["CREDENTIALS_DIRECTORY"]) / "devin-login")
         elif name == "claude":
             env.pop("CREDENTIALS_DIRECTORY", None)
             args = ["--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "acceptEdits", *model]

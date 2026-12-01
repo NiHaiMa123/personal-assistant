@@ -4,7 +4,6 @@ Description=Personal assistant native agent
 After=network-online.target
 
 [Service]
-DynamicUser=yes
 User=pa-owner-agent
 Group=pa-qq
 StateDirectory=pa-owner-agent

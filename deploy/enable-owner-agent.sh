@@ -1,4 +1,5 @@
 #!/bin/sh
+# Install the owner agent under a fixed system account, migrating dynamic-user state without reading it into the repo.
 set -eu
 umask 077
 revision=$1
@@ -6,9 +7,83 @@ case "$revision" in *[!a-f0-9]*|'') exit 2 ;; esac
 test "${#revision}" -eq 40
 code=/opt/pa-owner-agent/$revision
 unit=/etc/systemd/system/pa-owner-agent.service
+state=/var/lib/pa-owner-agent
+stamp=$(date +%Y%m%d%H%M%S)
+migration=/var/lib/pa-owner-agent-migration/$stamp
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
-if [ -e "$unit" ]; then grep -Fxq '# Managed by personal-assistant owner agent' "$unit"; fi
+changed=no
+finish() {
+    if [ "$changed" = yes ]; then
+        if [ -f "$tmp/previous-unit" ]; then sudo -n install -m 0644 "$tmp/previous-unit" "$unit" 2>/dev/null || true; fi
+        sudo -n systemctl daemon-reload 2>/dev/null || true
+        sudo -n systemctl start pa-owner-agent.service 2>/dev/null || true
+    fi
+    rm -rf -- "$tmp"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+# Fail before touching the service when this host has not delegated the required operations.
+sudo -n true
+if [ -e "$unit" ]; then
+    grep -Fxq '# Managed by personal-assistant owner agent' "$unit"
+    sudo -n cp "$unit" "$tmp/previous-unit"
+fi
+# Let already queued or running turns finish.  Only a count is inspected; message content never leaves the host database.
+for _ in $(seq 1 120); do
+    busy=$(sudo -n /usr/bin/python3 -B - "$state/turns.sqlite" <<'PY' 2>/dev/null || printf 0
+import sqlite3,sys
+try:
+    db=sqlite3.connect(sys.argv[1],timeout=1)
+    print(db.execute("SELECT count(*) FROM turn WHERE state IN ('queued','working')").fetchone()[0])
+    db.close()
+except Exception:
+    print(0)
+PY
+)
+    [ "$busy" = 0 ] && break
+    sleep 1
+done
+busy=$(sudo -n /usr/bin/python3 -B - "$state/turns.sqlite" <<'PY' 2>/dev/null || printf 1
+import sqlite3,sys
+try:
+    db=sqlite3.connect(sys.argv[1],timeout=1)
+    print(db.execute("SELECT count(*) FROM turn WHERE state IN ('queued','working')").fetchone()[0])
+    db.close()
+except Exception:
+    print(1)
+PY
+)
+[ "$busy" = 0 ]
+sudo -n systemctl stop pa-owner-agent.service 2>/dev/null || true
+# Wait for systemd to release the dynamic identity before creating the fixed account.
+for _ in $(seq 1 20); do
+    getent passwd pa-owner-agent >/dev/null || break
+    sudo -n test ! -d /run/systemd/dynamic-uid 2>/dev/null || sleep 1
+done
+if ! getent passwd pa-owner-agent >/dev/null; then
+    sudo -n useradd --system --home-dir "$state" --shell /usr/sbin/nologin pa-owner-agent
+fi
+sudo -n install -d -m 0700 "$migration"
+{
+    printf 'unit=\n'; systemctl cat pa-owner-agent.service 2>/dev/null || true
+    printf '\nstate_link='; readlink "$state" 2>/dev/null || printf 'not-a-link'
+    printf '\nstate_stat='; stat -c '%U:%G %a %F' "$state" 2>/dev/null || true
+    printf '\n'
+} | sudo -n tee "$migration/manifest" >/dev/null
+if [ -e "$state" ] || [ -L "$state" ]; then
+    sudo -n cp -a "$state" "$migration/state-backup" 2>/dev/null || sudo -n cp -a "$state/" "$migration/state-backup"
+fi
+real=$(readlink -f "$state" 2>/dev/null || printf '')
+case "$real" in
+    /var/lib/private/pa-owner-agent)
+        sudo -n install -d -m 0700 "$migration/fixed-state"
+        sudo -n cp -a "$real/." "$migration/fixed-state/"
+        sudo -n mv -T "$state" "$migration/dynamic-state-link"
+        sudo -n mv -T "$migration/fixed-state" "$state"
+        ;;
+esac
+sudo -n install -d -o pa-owner-agent -g pa-owner-agent -m 0700 "$state"
+sudo -n chown -R pa-owner-agent:pa-owner-agent "$state"
 binary=$(sudo -n -u pa-brain readlink -f /var/lib/pa-brain/.local/bin/devin)
 case "$binary" in /var/lib/pa-brain/.local/share/devin/cli/_versions/*/bin/devin) ;; *) exit 2 ;; esac
 vendor=${binary%/bin/devin}
@@ -16,6 +91,8 @@ sudo -n install -d -m 0755 "$code/agent" "$code/assistant_cli"
 sudo -n install -m 0644 assistant_cli/*.py "$code/assistant_cli/"
 sudo -n install -m 0644 agent/assistant.md agent/brain.toml "$code/agent/"
 sed -e "s|@CODE@|$code|g" -e "s|@VENDOR@|$vendor|g" deploy/systemd/pa-owner-agent.service > "$tmp/unit"
+sudo -n systemd-analyze verify "$tmp/unit"
+changed=yes
 sudo -n install -m 0644 "$tmp/unit" "$unit"
 sudo -n systemctl daemon-reload
 sudo -n systemctl restart pa-owner-agent.service
@@ -30,4 +107,6 @@ dir=/etc/systemd/system/pa-qq-chat.service.d
 sudo -n install -d -m 0755 "$dir"
 sudo -n install -m 0644 "$tmp/agent.conf" "$dir/owner-agent.conf"
 sudo -n systemctl daemon-reload
+changed=no
 sh deploy/enable-qq-chat.sh "$revision" model-only
+printf 'Owner agent active as fixed account pa-owner-agent; migration record %s.\n' "$migration"
