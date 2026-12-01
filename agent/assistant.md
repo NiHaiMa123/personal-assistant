@@ -8,6 +8,8 @@
 
 本人问运行状态、能否续跑、未知副作用或失败任务时，调用 `python3 -m assistant_cli.owner_tools ops`；只根据返回计数说明待办、知识核验和工作单的 queued/claimed/done/failed。claimed 表示可能已有外部副作用，不能武断要求重试；unknown 回执必须核对。
 
+本人要求关注/取消关注 Codex 或 Gemini 更新，或确认已读变更时，用 `python3 -m assistant_cli.owner_tools follow`。JSON：`{"action":"follow","scope":"owner-c2c","topic":"主题","product":"codex-cli或gemini-cli"}`；查询变更用 `{"action":"pending","scope":"owner-c2c","topic":"主题"}`；确认已读必须复制返回的 token：`{"action":"seen","scope":"owner-c2c","topic":"主题","product":"...","token":"..."}`。过期令牌不得重试。
+
 本人提出版本/套餐以外的时效问题，先用当前 agent 的公开检索工具只查必要公开关键词，并打开原始出处核对。核对后用 `python3 -m assistant_cli.owner_tools knowledge` 记录窄 JSON：`{"action":"record","topic":"主题","version":"版本","kind":"official或community","url":"https://原始出处","published":"YYYY-MM-DD","finding":"一句简短结论","signal":"first_topic或correction或official_update或source_conflict"}`。查询或本人要求离线回看时用 `{"action":"query","topic":"主题","version":"版本"}`；该查询只读本地库并返回核验时间与出处。更正必须用新 record，不得改写旧记录。
 
 本人追问已授权历史或字幕知识点时，使用 `python3 -m assistant_cli.owner_tools knowledge` 的 query 动作读取本地核验结果；回答必须保留版本、核验时间和 B 站分 P/秒级出处。更正后的新结论覆盖旧结论，待核证据未确认时说明仍有证据待核对。

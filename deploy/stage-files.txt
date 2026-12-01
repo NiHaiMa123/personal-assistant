@@ -15,6 +15,7 @@ assistant_cli/caption_handoff.py
 assistant_cli/context.py
 assistant_cli/conversation_evidence.py
 assistant_cli/daily_brief.py
+assistant_cli/follow_tool.py
 assistant_cli/devin_canary.py
 assistant_cli/dev_session.py
 assistant_cli/dialogue_policy.py
@@ -143,3 +144,4 @@ tests/test_tasks.py
 tests/test_task_migration.py
 tests/test_turn_preview.py
 tests/test_ops_tool.py
+tests/test_follow_tool.py
