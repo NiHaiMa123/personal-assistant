@@ -21,7 +21,7 @@ def exchange(endpoint, data, timeout=55):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tool", choices=("progress", "orders", "lookup", "brief", "knowledge", "location", "reset", "reminders", "project-message", "select-agent"))
+    parser.add_argument("tool", choices=("progress", "ops", "follow", "orders", "lookup", "brief", "knowledge", "location", "reset", "reminders", "project-message", "select-agent"))
     parser.add_argument("text", nargs="?", help="question or explicit instructions; may also be piped via stdin")
     args = parser.parse_args()
     text = args.text
