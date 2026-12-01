@@ -162,9 +162,12 @@ class Conversation:
             if dev_session.contains_secret(text) or re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_)[A-Za-z0-9_-]{16,}", text):
                 return "这条消息里可能有密钥。请删去后再发。"
             context = {"project": project_context()}
-            follow_state = os.environ.get("PA_FOLLOW_STATE")
-            followups = follow_tool.pending_all_paths(follow_state or state_path(), self.public_db,
-                                                      os.environ.get("PA_FOLLOW_SCOPE", "owner-c2c"))
+            try:
+                follow_state = os.environ.get("PA_FOLLOW_STATE") or state_path()
+                followups = follow_tool.pending_all_paths(follow_state, self.public_db,
+                                                          os.environ.get("PA_FOLLOW_SCOPE", "owner-c2c"))
+            except (OSError, ValueError):
+                followups = []
             if followups:
                 context["followups"] = followups
             _, product, offline = read_question(text)
