@@ -25,6 +25,7 @@ from .swe_gate import MODEL_ID, TURN_TIMEOUT
 from .turn_preview import answer_text, previous_release_answer, queue_missing
 from .__main__ import state_path
 from .owner_tools import exchange
+from . import qq_images
 
 SOCKET = "/run/pa-qq-chat/chat.sock"
 OFFLINE = "这次没有连上聊天模型，请稍后再发一条。"
@@ -66,11 +67,14 @@ def public_reply(db, product, selection, offline):
     return answer
 
 
-def request(session, text, endpoint=SOCKET):
+def request(session, text, endpoint=SOCKET, *, images=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(65)
+        sock.settimeout(115 if images else 65)
         sock.connect(endpoint)
-        sock.sendall(json.dumps({"session": session, "text": text}, ensure_ascii=False).encode() + b"\n")
+        data = {"session": session, "text": text}
+        if images:
+            data["images"] = images
+        sock.sendall(json.dumps(data, ensure_ascii=False).encode() + b"\n")
         with sock.makefile("rb") as stream:
             response = json.loads(stream.readline(16384))
     return response["reply"]
@@ -175,8 +179,8 @@ class Conversation:
             return "来源目录暂无对应条目。"
         return "这项调用未执行。"
 
-    def reply(self, session, text):
-        reminder_command = reminder_echo.parse(text)
+    def reply(self, session, text, images=None):
+        reminder_command = None if images else reminder_echo.parse(text)
         if reminder_command:
             # Exact private reminder reads stop inside the local QQ chat service;
             # their titles never enter the native agent context.
@@ -196,11 +200,16 @@ class Conversation:
             if followups:
                 context["followups"] = followups
             _, product, offline = read_question(text)
-            if product or knowledge_answer.question(text):
+            if not images and (product or knowledge_answer.question(text)):
                 context["verified_answer"] = self.tool(session, "lookup", text)
                 context["offline"] = offline
-            answer = exchange(self.agent_socket, {"session": session, "text": text, "context": context})
+            packet = {"session": session, "text": text, "context": context}
+            if images:
+                packet["images"] = images
+            answer = exchange(self.agent_socket, packet, timeout=105) if images else exchange(self.agent_socket, packet)
             return self.render_local(session, answer)
+        if images:
+            return "当前主脑尚未接通图片入口。"
         if session != self.session or time.monotonic() - self.touched >= 1800 or text in ("新对话", "清空本轮对话"):
             self.turns.clear()
             self.session = session
@@ -265,25 +274,26 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(5)
         try:
-            data = json.loads(self.rfile.readline(16384))
+            creds = self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            gateway = struct.unpack("3i", creds)[1] == self.server.gateway_uid
+            data = json.loads(self.rfile.readline(qq_images.WIRE_LIMIT if gateway else 16384))
             if (isinstance(data, dict) and set(data) == {"session", "tool", "text"}
                     and isinstance(data["session"], str) and re.fullmatch("[0-9a-f]{64}", data["session"])
                     and isinstance(data["text"], str) and len(data["text"].encode()) <= 6000):
                 reply = self.server.conversation.tool(data["session"], data["tool"], data["text"])
                 self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
                 return
-            if (not isinstance(data, dict) or set(data) != {"session", "text"}
+            if (not isinstance(data, dict) or set(data) not in ({"session", "text"}, {"session", "text", "images"})
                     or not isinstance(data["session"], str) or not re.fullmatch("[0-9a-f]{64}", data["session"])
                     or not isinstance(data["text"], str) or not data["text"].strip()):
                 return
             lock = self.server.turn_lock
             # Only the bound QQ gateway may receive locally rendered private text.
-            creds = self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-            if struct.unpack("3i", creds)[1] != self.server.gateway_uid:
+            if not gateway:
                 self.wfile.write(b'{"reply":"gateway only"}\n')
                 return
             if self.server.conversation.agent_socket:
-                reply = self.server.conversation.reply(data["session"], data["text"])
+                reply = self.server.conversation.reply(data["session"], data["text"], data.get("images"))
             elif lock.acquire(timeout=2):
                 try:
                     reply = self.server.conversation.reply(data["session"], data["text"])

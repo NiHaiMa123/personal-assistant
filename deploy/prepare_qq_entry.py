@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 
-def prepare(entry, release, destination, *, chat=False, dev=False, profile=False, tasks=False):
+def prepare(entry, release, destination, *, chat=False, dev=False, profile=False, tasks=False, images=False):
     source = entry.read_text(encoding="utf-8")
     tree = ast.parse(source)
     hook, = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "memory_reply"]
@@ -31,13 +31,22 @@ def prepare(entry, release, destination, *, chat=False, dev=False, profile=False
     if tasks and not any(arg.arg == "task_path" for arg in constructor.keywords):
         constructor.keywords.append(ast.keyword(arg="task_path", value=ast.Constant("/var/lib/pa-tasks/tasks.sqlite")))
     lines = source.splitlines(keepends=True)
-    updated = "".join(lines[:hook.lineno-1]) + ast.unparse(hook) + "\n" + "".join(lines[hook.end_lineno:])
+    changes = [hook]
+    if images:
+        action, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "action"]
+        guard = ast.parse('if getattr(event, "attachments", None):\n    return None').body[0]
+        if ast.dump(action.body[0]) != ast.dump(guard):
+            action.body.insert(0, guard)
+        changes.append(action)
+    for node in sorted(changes, key=lambda n: n.lineno, reverse=True):
+        lines[node.lineno-1:node.end_lineno] = [ast.unparse(node) + "\n"]
+    updated = "".join(lines)
     compile(updated, str(entry), "exec")
     destination.write_text(updated, encoding="utf-8")
 
 
 if __name__ == "__main__":
     flags = sys.argv[4:]
-    if any(flag not in ("--chat", "--dev", "--profile", "--tasks") for flag in flags) or len(flags) != len(set(flags)):
-        raise SystemExit("usage: prepare_qq_entry.py ENTRY RELEASE DESTINATION [--chat] [--dev] [--profile] [--tasks]")
-    prepare(*(Path(arg) for arg in sys.argv[1:4]), chat="--chat" in flags, dev="--dev" in flags, profile="--profile" in flags, tasks="--tasks" in flags)
+    if any(flag not in ("--chat", "--dev", "--profile", "--tasks", "--images") for flag in flags) or len(flags) != len(set(flags)):
+        raise SystemExit("usage: prepare_qq_entry.py ENTRY RELEASE DESTINATION [--chat] [--dev] [--profile] [--tasks] [--images]")
+    prepare(*(Path(arg) for arg in sys.argv[1:4]), chat="--chat" in flags, dev="--dev" in flags, profile="--profile" in flags, tasks="--tasks" in flags, images="--images" in flags)

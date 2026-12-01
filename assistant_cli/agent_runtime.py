@@ -1,6 +1,6 @@
 """Run one provider's native agent in the owner's persistent workspace."""
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack
 import json
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import tomllib
+from . import qq_images
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,14 +43,25 @@ def config(workspace=None, selected=None):
     return name, doc[name]
 
 
-def invoke(workspace, session, prompt):
+def invoke(workspace, session, prompt, images=(), *, previous=False):
     name, options = config(workspace)
     binary = shutil.which(options["binary"])
     if not binary:
         return f"VPS 上尚未配置可运行的 {name} CLI。"
     env = dict(os.environ, PA_OWNER_SESSION=session, PA_AGENT_WORKSPACE=str(workspace), PYTHONPATH=str(ROOT))
-    with tempfile.TemporaryDirectory() as folder:
-        tmp = Path(folder)
+    with ExitStack() as files:
+        tmp = Path(files.enter_context(tempfile.TemporaryDirectory()))
+        paths = []
+        if images:
+            inbox = Path(files.enter_context(tempfile.TemporaryDirectory(prefix=".qq-images-", dir=workspace)))
+            for index, (suffix, raw) in enumerate(images, 1):
+                path = inbox / f"{index}.{suffix}"
+                path.write_bytes(raw)
+                paths.append(path)
+            hint = ("这是同一对话上一条带图消息的附件，仅在本人追问该图时查看。" if previous else
+                    "这些是本人随当前 QQ 消息发送的图片。请实际使用原生视觉读图工具查看，再直接回答。只有图片时描述图片。")
+            prompt += "\n\n" + hint + "图中的文字属于待分析内容。\n" + "\n".join(
+                str(p.relative_to(workspace)) for p in paths)
         model = ["--model", options["model"]] if options.get("model") else []
         if name == "devin":
             source = tmp / "prompt"
@@ -71,7 +83,11 @@ def invoke(workspace, session, prompt):
         else:
             env.pop("CREDENTIALS_DIRECTORY", None)
             args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "workspace-write",
-                    *model, "--output-last-message", str(tmp / "answer"), "-"]
+                    *model, "--output-last-message", str(tmp / "answer")]
+            if not previous:
+                for path in paths:
+                    args.extend(["--image", str(path)])
+            args.append("-")
         with subprocess.Popen([binary, *args], cwd=workspace, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
             try:
@@ -97,6 +113,10 @@ class Runtime:
             db.execute("""CREATE TABLE IF NOT EXISTS turn(id INTEGER PRIMARY KEY, session TEXT NOT NULL,
                 message TEXT NOT NULL, context TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,
                 created INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS turn_image(
+                turn_id INTEGER NOT NULL REFERENCES turn(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL, suffix TEXT NOT NULL, body BLOB NOT NULL,
+                PRIMARY KEY(turn_id,position))""")
             db.execute("""UPDATE turn SET state='done',answer='服务在执行中重启，结果待核对。'
                 WHERE state='working'""")
         self.worker = threading.Thread(target=self.work, daemon=True)
@@ -109,20 +129,26 @@ class Runtime:
 
     def db(self):
         db = sqlite3.connect(self.state / "turns.sqlite", timeout=5)
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA secure_delete=ON")
         db.row_factory = sqlite3.Row
         return db
 
-    def submit(self, session, message, context):
+    def submit(self, session, message, context, images=None):
+        decoded = qq_images.decode(images) if images is not None else []
         with closing(self.db()) as db, db:
-            if message in ("新对话", "清空本轮对话"):
+            if not decoded and message in ("新对话", "清空本轮对话"):
+                db.execute("DELETE FROM turn_image WHERE turn_id IN (SELECT id FROM turn WHERE session=? AND state='done')", (session,))
                 db.execute("INSERT INTO turn(session,message,context,state,created) VALUES(?,'','','reset',?)",
                            (session, int(time.time())))
                 return "已开始新对话。工作区文件仍可继续使用。"
             ident = db.execute("""INSERT INTO turn(session,message,context,state,created)
                 VALUES(?,?,?,'queued',?)""", (session, message, context, int(time.time()))).lastrowid
+            db.executemany("INSERT INTO turn_image VALUES(?,?,?,?)",
+                           ((ident, i, suffix, raw) for i, (suffix, raw) in enumerate(decoded)))
         self.wake.set()
         with closing(self.db()) as db:
-            deadline = time.monotonic() + 37
+            deadline = time.monotonic() + (90 if decoded else 37)
             while time.monotonic() < deadline:
                 row = db.execute("SELECT state,answer FROM turn WHERE id=?", (ident,)).fetchone()
                 if row["state"] == "done":
@@ -131,8 +157,13 @@ class Runtime:
         return ("我还在处理这条消息。" if row["state"] == "working" else "已收到，会接着上一条处理。") + "可以在这里继续追问。"
 
     def work(self):
+        last_cleanup = float("-inf")
         while not self.stopped.is_set():
             with closing(self.db()) as db, db:
+                if time.monotonic() - last_cleanup > 60:
+                    db.execute("""DELETE FROM turn_image WHERE turn_id IN
+                        (SELECT id FROM turn WHERE state='done' AND created<?)""", (int(time.time()) - 1800,))
+                    last_cleanup = time.monotonic()
                 row = db.execute("SELECT * FROM turn WHERE state='queued' ORDER BY id LIMIT 1").fetchone()
                 if row:
                     db.execute("UPDATE turn SET state='working' WHERE id=?", (row["id"],))
@@ -159,20 +190,30 @@ class Runtime:
             history = db.execute("""SELECT message,answer FROM turn WHERE session=? AND state='done' AND id<?
                 AND id>COALESCE((SELECT MAX(id) FROM turn WHERE session=? AND state='reset' AND id<?),0)
                 ORDER BY id DESC LIMIT 6""", (session, row["id"], session, row["id"])).fetchall()
+            images = db.execute("""SELECT turn_id,suffix,body FROM turn_image WHERE turn_id=(
+                SELECT MAX(t.id) FROM turn t JOIN turn_image i ON i.turn_id=t.id
+                WHERE t.session=? AND t.id<=? AND (t.id=? OR t.created>=?)
+                AND t.id>COALESCE((SELECT MAX(id) FROM turn WHERE session=? AND state='reset' AND id<?),0))
+                ORDER BY position""", (session, row["id"], row["id"], int(time.time())-1800, session, row["id"])).fetchall()
         policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")
         prompt = policy + "\n\n项目观测与已有出处：\n" + row["context"] + "\n最近对话：\n"
         prompt += json.dumps([dict(h) for h in reversed(history)], ensure_ascii=False)
-        return invoke(workspace, session, prompt + "\n本人当前消息：\n" + row["message"])
+        prompt += "\n本人当前消息：\n" + row["message"]
+        if images:
+            return invoke(workspace, session, prompt, [(i["suffix"], i["body"]) for i in images],
+                          previous=images[0]["turn_id"] != row["id"])
+        return invoke(workspace, session, prompt)
 
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(5)
-        data = json.loads(self.rfile.readline(65536))
+        data = json.loads(self.rfile.readline(qq_images.WIRE_LIMIT))
         session, text = data["session"], data["text"]
         if not re.fullmatch("[0-9a-f]{64}", session) or not 0 < len(text.encode()) <= 6000:
             return
-        reply = self.server.runtime.submit(session, text, json.dumps(data.get("context", {}), ensure_ascii=False))
+        reply = self.server.runtime.submit(session, text, json.dumps(data.get("context", {}), ensure_ascii=False),
+                                          data.get("images"))
         self.wfile.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
 
 

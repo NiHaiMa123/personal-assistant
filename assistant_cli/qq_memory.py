@@ -13,6 +13,7 @@ import time
 from types import SimpleNamespace
 
 from .context import build_context
+from . import qq_images
 from .backup import on_recovery_hold
 from .dialogue_policy import read_question
 from . import dev_session, knowledge_answer, knowledge_terms, profile_dialogue, reminder_echo
@@ -64,6 +65,7 @@ class MemoryReplies:
                 or not isinstance(event.content, str)):
             return None
         text = event.content.strip()
+        images = qq_images.candidates(event) if self.chat_socket and self.session else []
         match = _COMMAND.fullmatch(text)
         mid = event.message_id
         if not isinstance(mid, str) or not 1 <= len(mid) <= 256:
@@ -77,7 +79,7 @@ class MemoryReplies:
             dev_candidate = text in dev_session.ENTER_COMMANDS or dev_session.dev_mode(self.dev_socket)
         profile_command = profile_dialogue.parse(text) if self.profile_path is not None else None
         reminder_command = reminder_echo.parse(text) if self.task_path is not None else None
-        if not match and not profile_command:
+        if not images and not match and not profile_command:
             if not self.session and not dev_candidate:
                 return None
             if 0 < len(text) <= 1000:
@@ -109,6 +111,18 @@ class MemoryReplies:
                 if receipt.execute("INSERT OR IGNORE INTO qq_memory_claim VALUES (?,?)",
                                    (mid, now)).rowcount != 1:
                     return None
+                if images:
+                    from .qq_chat import request
+                    import http.client
+                    receipt.commit()
+                    try:
+                        payload = qq_images.receive(images)
+                        return request(self._session_key(owner), text or "请描述我发来的图片。",
+                                       self.chat_socket, images=payload)
+                    except ValueError as exc:
+                        return str(exc) if str(exc).startswith(("一条消息", "图片链接", "暂时不能", "这张 QQ")) else "图片未能读取，请重新发送。"
+                    except (OSError, http.client.HTTPException):
+                        return "这张图片暂时没能送到主脑，请重新发送。"
                 return self._answer(receipt, owner, mid, text, match, intent, follow, product, now,
                                     profile_command, selection, dev_candidate, reminder_command)
         except sqlite3.Error:
