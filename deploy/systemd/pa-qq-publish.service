@@ -1,0 +1,22 @@
+[Unit]
+Description=Publish the verified public daily brief for QQ delivery
+After=pa-public-brief.service
+
+[Service]
+Type=oneshot
+User=pa-qq
+Group=pa-qq
+StateDirectory=pa-qq-report
+StateDirectoryMode=0750
+WorkingDirectory=/opt/personal-assistant/cli
+ExecStart=/usr/bin/python3 -B -m assistant_cli.daily_brief --source /var/lib/pa-public-brief/latest.md --target /var/lib/pa-qq-report/latest.md
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+InaccessiblePaths=-/var/lib/pa-qq -/var/lib/pa-qq-memory -/run/pa-qq-chat
+UMask=0027
+TimeoutStartSec=20s
+
+[Install]
+WantedBy=multi-user.target

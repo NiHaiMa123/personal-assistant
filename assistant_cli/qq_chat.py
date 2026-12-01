@@ -15,7 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -87,6 +87,13 @@ class Conversation:
     def tool(self, session, name, text):
         if name == "progress":
             return json.dumps(project_context(), ensure_ascii=False)
+        if name == "brief":
+            report = daily_brief.read_current()
+            if not report:
+                return "今天还没有可读取的已发布日报；我不会用旧日报或模型记忆代替。"
+            if len(report.encode()) > 4200:
+                report = report.encode()[:4100].decode(errors="ignore").rsplit("\n", 1)[0] + "\n（日报过长，已截短。）"
+            return report
         if name == "orders" and self.inbox:
             rows = project_requests.recent(self.inbox, session)
             for row in rows:

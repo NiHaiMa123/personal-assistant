@@ -13,6 +13,7 @@ assistant_cli/caption_review.py
 assistant_cli/caption_handoff.py
 assistant_cli/context.py
 assistant_cli/conversation_evidence.py
+assistant_cli/daily_brief.py
 assistant_cli/devin_canary.py
 assistant_cli/dev_session.py
 assistant_cli/dialogue_policy.py
@@ -87,6 +88,7 @@ deploy/systemd/pa-knowledge-review.timer
 deploy/systemd/pa-public-brief.timer
 deploy/systemd/pa-qq-digest-send.service
 deploy/systemd/pa-qq-publish.service.d/daily-send.conf
+deploy/systemd/pa-qq-publish.service
 deploy/systemd/pa-task-review.service
 deploy/systemd/pa-task-review.timer
 docs/architecture.md
@@ -103,6 +105,7 @@ tests/test_context.py
 tests/test_conversation_evidence.py
 tests/test_core.py
 tests/test_dev_session.py
+tests/test_daily_brief.py
 tests/test_devin_canary.py
 tests/test_dialogue_policy.py
 tests/test_knowledge_queue.py
