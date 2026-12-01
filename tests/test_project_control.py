@@ -72,6 +72,19 @@ class ProjectControlTests(unittest.TestCase):
         self.assertIn("abc1234", text)
         self.assertNotIn("transcript", text)
 
+    def test_exact_assistant_pause_uses_control_channel_without_model_context(self):
+        chat = Conversation(self.root/"missing-devin", self.root/"public.sqlite")
+        captured = []
+        def fake_exchange(endpoint, data, timeout=55):
+            captured.append(data)
+            return "已暂停当前助手轮次。"
+        with patch.dict(os.environ, {"PA_OWNER_AGENT_SOCKET": "/unused"}):
+            chat = Conversation(self.root/"missing-devin", self.root/"public.sqlite")
+            with patch("assistant_cli.qq_chat.exchange", fake_exchange):
+                answer = chat.reply(self.session, "暂停助手")
+        self.assertEqual(answer, "已暂停当前助手轮次。")
+        self.assertEqual(captured, [{"session": self.session, "agent_control": "pause"}])
+
 
 if __name__ == "__main__":
     unittest.main()

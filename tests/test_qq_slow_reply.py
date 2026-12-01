@@ -18,7 +18,7 @@ class SlowReplyTests(unittest.TestCase):
             runtime = agent_runtime.Runtime(state)
             calls = []
             token = "b" * 64
-            def model(workspace, session, prompt):
+            def model(workspace, session, prompt, **kwargs):
                 calls.append(session)
                 time.sleep(0.4)
                 return "合成慢请求的最终答复"

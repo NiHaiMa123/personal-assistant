@@ -32,6 +32,18 @@ OFFLINE = "这次没有连上聊天模型，请稍后再发一条。"
 RATE_LIMITED = "SWE-2 暂时限流了，请稍后再发。"
 
 
+
+def assistant_control_command(text):
+    normalized = re.sub(r"\s+", "", text.strip())
+    if re.fullmatch(r"(暂停|先暂停)(一下)?(助手|助理|当前任务|这轮)", normalized):
+        return "pause"
+    if re.fullmatch(r"(继续|恢复)(一下)?(助手|助理|当前任务|这轮)", normalized):
+        return "resume"
+    if re.fullmatch(r"(停止|取消)(一下)?(助手|助理|当前任务|这轮)", normalized):
+        return "cancel"
+    return None
+
+
 def project_context():
     """A bounded local observation; never read the developer transcript into chat."""
     return project_control.status()
@@ -201,6 +213,14 @@ class Conversation:
             return project_control.describe(project_control.status())
         if control_command in ("pause", "resume"):
             return project_control.describe(project_control.request(control_command))
+        assistant_command = assistant_control_command(text)
+        if assistant_command:
+            if not self.agent_socket:
+                return "当前没有可控制的常驻助手。"
+            try:
+                return exchange(self.agent_socket, {"session": session, "agent_control": assistant_command}, timeout=10)
+            except (OSError, ValueError):
+                return "这次没有连上常驻助手控制入口。"
         if self.agent_socket:
             if len(text.encode()) > 6000:
                 return "这条消息太长，请分开发。"

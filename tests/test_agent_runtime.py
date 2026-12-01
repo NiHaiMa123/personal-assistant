@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import time
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,7 +34,7 @@ class AgentRuntimeRecoveryTests(unittest.TestCase):
             self.assertEqual((workspace/"example.txt").read_text(encoding="utf-8"), "已完成的第一步")
 
             prompts = []
-            def fake_invoke(workspace_arg, session_arg, prompt):
+            def fake_invoke(workspace_arg, session_arg, prompt, **kwargs):
                 prompts.append(prompt)
                 return "已核对并继续完成"
             with patch("assistant_cli.agent_runtime.invoke", fake_invoke):
@@ -54,6 +55,58 @@ class AgentRuntimeRecoveryTests(unittest.TestCase):
             self.addCleanup(runtime.close)
             self.assertEqual(runtime.submit(session, "新对话", "{}"), "已开始新对话。工作区文件仍可继续使用。")
             self.assertTrue((workspace/"keep.txt").exists())
+
+    def test_pause_resume_and_cancel_control_the_running_process_group(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            session = "c" * 64
+            fake = state/"fake-devin"
+            fake.write_text("#!/bin/sh\nsleep 1.2\nprintf finished\n", encoding="utf-8")
+            fake.chmod(0o755)
+            credentials = state/"credentials"
+            credentials.mkdir()
+            (credentials/"devin-login").write_text("test", encoding="utf-8")
+            runtime = Runtime(state)
+            self.addCleanup(runtime.close)
+            options = {"binary": str(fake)}
+            with patch("assistant_cli.agent_runtime.config", lambda workspace=None, selected=None: ("devin", options)), \
+                 patch("assistant_cli.agent_runtime.INITIAL_WAIT", 0.15), \
+                 patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(credentials)}):
+                pending = runtime.submit(session, "做一个需要暂停的长任务", "{}")
+            self.assertEqual(set(pending), {"pending_turn"})
+            ident = pending["pending_turn"]
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                with runtime.control_lock:
+                    entry = runtime.current.get(session)
+                    process = entry and entry.get("process")
+                if process is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(process)
+            self.assertIn("已暂停", runtime.control(session, "pause"))
+            time.sleep(1.5)
+            still = runtime.wait_for_turn(session, ident, 0.05)
+            self.assertEqual(set(still), {"pending_turn"})
+            self.assertIn("已继续", runtime.control(session, "resume"))
+            self.assertEqual(runtime.wait_for_turn(session, ident, 3), "finished")
+
+            with patch("assistant_cli.agent_runtime.config", lambda workspace=None, selected=None: ("devin", options)), \
+                 patch("assistant_cli.agent_runtime.INITIAL_WAIT", 0.15), \
+                 patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(credentials)}):
+                second = runtime.submit(session, "再做一个要停止的任务", "{}")
+            second_id = second["pending_turn"]
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                with runtime.control_lock:
+                    current = runtime.current.get(session)
+                if current and current.get("process") is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIn("已停止", runtime.control(session, "cancel"))
+            stopped = runtime.wait_for_turn(session, second_id, 3)
+            self.assertIn("按本人要求停止", stopped)
+            self.assertIn("先核对", stopped)
 
 
 if __name__ == "__main__":

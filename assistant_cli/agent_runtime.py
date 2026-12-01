@@ -44,7 +44,7 @@ def config(workspace=None, selected=None):
     return name, doc[name]
 
 
-def invoke(workspace, session, prompt, images=(), *, previous=False):
+def invoke(workspace, session, prompt, images=(), *, previous=False, control=None):
     name, options = config(workspace)
     binary = shutil.which(options["binary"])
     if not binary:
@@ -91,11 +91,30 @@ def invoke(workspace, session, prompt, images=(), *, previous=False):
             args.append("-")
         with subprocess.Popen([binary, *args], cwd=workspace, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
-            try:
-                out, err = process.communicate(None if name == "devin" else prompt.encode(), timeout=600)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
+            if control is not None:
+                control["process"] = process
+            deadline = time.monotonic() + 600
+            timed_out = False
+            payload = None if name == "devin" else prompt.encode()
+            while True:
+                try:
+                    out, err = process.communicate(payload, timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    payload = None
+                    if control is not None and control.get("cancelled"):
+                        break
+                    if control is not None and control.get("paused"):
+                        continue
+                    extension = control.get("pause_extension", 0) if control is not None else 0
+                    if time.monotonic() > deadline + extension:
+                        timed_out = True
+                        os.killpg(process.pid, signal.SIGKILL)
+                        out, err = process.communicate()
+                        break
+            if control is not None and control.get("cancelled"):
+                return "这轮已按本人要求停止。工作区可能已有部分改动；先核对，再明确继续或重做。"
+            if timed_out:
                 return "这轮执行已超时。文件可能已有改动，接着做之前应先核对。"
         if process.returncode:
             if re.search(rb"\b429\b|rate[ _-]?limit|too many requests", err + out, re.I):
@@ -120,6 +139,8 @@ class Runtime:
                 PRIMARY KEY(turn_id,position))""")
             db.execute("""UPDATE turn SET state='done',answer='服务在执行中重启，结果待核对。'
                 WHERE state='working'""")
+        self.control_lock = threading.Lock()
+        self.current = {}
         self.worker = threading.Thread(target=self.work, daemon=True)
         self.worker.start()
 
@@ -191,6 +212,39 @@ class Runtime:
                     (SELECT id FROM turn WHERE session=? AND state='done' ORDER BY id DESC LIMIT 12)""",
                     (row["session"], row["session"]))
 
+    def control(self, session, action):
+        if action not in ("pause", "resume", "cancel"):
+            raise ValueError("invalid assistant control action")
+        with self.control_lock:
+            entry = self.current.get(session)
+            process = entry.get("process") if entry else None
+        if not entry or process is None or process.poll() is not None:
+            return "当前没有可控制的助手轮次；排队消息会在上一轮结束后按顺序处理。"
+        try:
+            if action == "pause":
+                os.killpg(process.pid, signal.SIGSTOP)
+                with self.control_lock:
+                    if not entry.get("paused"):
+                        entry["paused"] = True
+                        entry["paused_since"] = time.monotonic()
+                return "已暂停当前助手轮次。进程停在工作区当前状态；发“继续助手”恢复。"
+            if action == "resume":
+                os.killpg(process.pid, signal.SIGCONT)
+                with self.control_lock:
+                    if entry.get("paused"):
+                        entry["pause_extension"] = entry.get("pause_extension", 0) + time.monotonic() - entry.get("paused_since", time.monotonic())
+                        entry["paused"] = False
+                return "已继续当前助手轮次；最终答复以实际返回为准。"
+            with self.control_lock:
+                entry["cancelled"] = True
+            if entry.get("paused"):
+                os.killpg(process.pid, signal.SIGCONT)
+            os.killpg(process.pid, signal.SIGKILL)
+            return "已停止当前助手轮次。已有副作用需要核对，不会自动重试。"
+        except ProcessLookupError:
+            return "这轮刚好已经结束；请直接询问结果。"
+
+
     def answer(self, row):
         session = row["session"]
         workspace = self.state / "workspaces" / session
@@ -208,10 +262,17 @@ class Runtime:
         prompt = policy + "\n\n项目观测与已有出处：\n" + row["context"] + "\n最近对话：\n"
         prompt += json.dumps([dict(h) for h in reversed(history)], ensure_ascii=False)
         prompt += "\n本人当前消息：\n" + row["message"]
-        if images:
-            return invoke(workspace, session, prompt, [(i["suffix"], i["body"]) for i in images],
-                          previous=images[0]["turn_id"] != row["id"])
-        return invoke(workspace, session, prompt)
+        control = {"process": None, "paused": False, "pause_extension": 0, "cancelled": False}
+        with self.control_lock:
+            self.current[session] = control
+        try:
+            if images:
+                return invoke(workspace, session, prompt, [(i["suffix"], i["body"]) for i in images],
+                              previous=images[0]["turn_id"] != row["id"], control=control)
+            return invoke(workspace, session, prompt, control=control)
+        finally:
+            with self.control_lock:
+                self.current.pop(session, None)
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -223,6 +284,11 @@ class Handler(socketserver.StreamRequestHandler):
             return
         if set(data) == {"session", "pending_turn"} and type(data["pending_turn"]) is int:
             reply = self.server.runtime.wait_for_turn(session, data["pending_turn"])
+        elif set(data) == {"session", "agent_control"}:
+            try:
+                reply = self.server.runtime.control(session, data["agent_control"])
+            except ValueError:
+                return
         else:
             text = data.get("text")
             if not isinstance(text, str) or not 0 < len(text.encode()) <= 6000:
