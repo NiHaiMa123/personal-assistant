@@ -15,7 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, knowledge_tool
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, knowledge_tool, location_tool
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -100,6 +100,8 @@ class Conversation:
             for row in rows:
                 row["result"] = dev_session.redact(row["result"], 1200)
             return json.dumps(rows, ensure_ascii=False)
+        if name == "location":
+            return location_tool.reply(os.environ.get("PA_LOCATION_DB", location_tool.DEFAULT_DB))
         if name == "knowledge":
             try:
                 return json.dumps(knowledge_tool.execute_path(self.public_db, text), ensure_ascii=False)

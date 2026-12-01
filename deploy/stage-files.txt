@@ -25,6 +25,7 @@ assistant_cli/knowledge_review.py
 assistant_cli/knowledge_terms.py
 assistant_cli/knowledge_tool.py
 assistant_cli/location_share.py
+assistant_cli/location_tool.py
 assistant_cli/media_captions.py
 assistant_cli/phone_location.py
 assistant_cli/location_pairing.py
@@ -122,6 +123,7 @@ tests/test_knowledge_public.py
 tests/test_knowledge_replay.py
 tests/test_knowledge_review.py
 tests/test_location_share.py
+tests/test_location_tool.py
 tests/test_public_brief.py
 tests/test_public_highlight.py
 tests/test_project_requests.py
