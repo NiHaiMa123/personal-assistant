@@ -42,6 +42,7 @@ assistant_cli/reminder_tool.py
 assistant_cli/reminder_delivery.py
 assistant_cli/reset_replay.py
 assistant_cli/reset_sources.py
+assistant_cli/reset_tool.py
 assistant_cli/review_preview.py
 assistant_cli/swe_gate.py
 assistant_cli/task_calendar.py
@@ -132,6 +133,7 @@ tests/test_profile_review.py
 tests/test_qq_digest.py
 tests/test_qq_memory.py
 tests/test_reset_replay.py
+tests/test_reset_tool.py
 tests/test_reminder_tool.py
 tests/test_review_preview.py
 tests/test_swe_gate.py

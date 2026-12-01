@@ -15,7 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, knowledge_tool, location_tool
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, knowledge_tool, location_tool, reset_tool
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -100,6 +100,11 @@ class Conversation:
             for row in rows:
                 row["result"] = dev_session.redact(row["result"], 1200)
             return json.dumps(rows, ensure_ascii=False)
+        if name == "reset":
+            try:
+                return json.dumps(reset_tool.execute_path(None, text), ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                return "重置公告操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "location":
             return location_tool.reply(os.environ.get("PA_LOCATION_DB", location_tool.DEFAULT_DB))
         if name == "knowledge":

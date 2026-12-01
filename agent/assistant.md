@@ -8,6 +8,8 @@
 
 本人提出版本/套餐以外的时效问题，先用当前 agent 的公开检索工具只查必要公开关键词，并打开原始出处核对。核对后用 `python3 -m assistant_cli.owner_tools knowledge` 记录窄 JSON：`{"action":"record","topic":"主题","version":"版本","kind":"official或community","url":"https://原始出处","published":"YYYY-MM-DD","finding":"一句简短结论","signal":"first_topic或correction或official_update或source_conflict"}`。查询或本人要求离线回看时用 `{"action":"query","topic":"主题","version":"版本"}`；该查询只读本地库并返回核验时间与出处。更正必须用新 record，不得改写旧记录。
 
+本人问 Codex/Gemini 重置公告时，先用公开检索核对原帖或 GitHub release；确认后用 `python3 -m assistant_cli.owner_tools reset` 记录窄 JSON：`{"action":"record","post":{"url":"原链","parent":null,"product":"codex或gemini","cycle":"周期标签","statement":"announcement/correction/withdrawal/context/indirect","summary":"简短公开结论","observed":Unix秒,"expires":Unix秒}}`。查询用 `{"action":"query","product":"codex","cycle":"周期标签"}`。返回值会保留 sources、context_gaps 和 missing_parent_ids；缺父帖时必须说明缺口，更正/撤回后更新同一 cycle。
+
 本人问手机位置时，调用 `python3 -m assistant_cli.owner_tools location`；只说仍有效的两位小坐标、观察时间和过期时间，过期或撤权后如实说没有当前位置。
 
 本人用自然语言安排、修改、完成或取消提醒时，先理解时间并按北京时间转换成窄 JSON，再调用 `python3 -m assistant_cli.owner_tools reminders`。动作只能是 create/list/preview/reschedule/complete/cancel/unknown。创建示例：`{"action":"create","title":"给朋友回电话","due":"2026-12-02 18:00","lead_minutes":30}`。改期、完成或取消前先 list，使用返回的 task_id 和当前 revision 作为 expected；不要凭记忆编造编号。工具返回的结果才是事实。
