@@ -10,7 +10,8 @@ import sqlite3
 import sys
 from zoneinfo import ZoneInfo
 
-SOURCE = Path("/var/lib/pa-abcd-alert/incident.json")
+CONTINUITY = os.environ.get("PA_GOAL") == "continuity"
+SOURCE = Path("/var/lib/pa-continuity-alert/incident.json" if CONTINUITY else "/var/lib/pa-abcd-alert/incident.json")
 REASONS = {"disk":"磁盘空间不足", "memory":"可用内存过低", "worker_stopped":"开发进程异常退出",
            "goal_stalled":"开发 Goal 停滞", "rate_limit":"模型限流", "service_failure":"相关服务异常",
            "provider_error":"开发模型异常", "monitor_unavailable":"监控模型未能完成巡检",
@@ -22,13 +23,15 @@ def main():
     issue = json.loads(SOURCE.read_text())
     stamp = int(issue["round"])
     when = datetime.fromtimestamp(stamp, ZoneInfo("Asia/Shanghai")).strftime("%m-%d %H:%M")
-    body = f"A–D 开发告警（北京时间 {when}）：{REASONS[issue['reason']]}。SWE-2.1 Max 已停止，已写入的进度保留；每小时巡检继续。"
+    goal = "QQ 连续任务" if CONTINUITY else "A–D"
+    body = f"{goal}开发告警（北京时间 {when}）：{REASONS[issue['reason']]}。SWE-2.1 Max 已停止，已写入的进度保留；每小时巡检继续。"
     owner = Path("/var/lib/pa-qq/owner").read_text().strip()
     if not re.fullmatch("[A-Za-z0-9_-]{12,128}", owner):
         raise ValueError("owner binding unavailable")
     cfg = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "config").read_text())
     sender = runpy.run_path("/opt/personal-assistant/qq-digest-send.py")["send"]
-    with sqlite3.connect("/var/lib/pa-qq/abcd-alert.sqlite") as db:
+    ledger = "continuity-alert.sqlite" if CONTINUITY else "abcd-alert.sqlite"
+    with sqlite3.connect(Path("/var/lib/pa-qq") / ledger) as db:
         db.execute("CREATE TABLE IF NOT EXISTS sent(stamp INTEGER PRIMARY KEY, state TEXT)")
         if not db.execute("INSERT OR IGNORE INTO sent VALUES (?, 'sending')", (stamp,)).rowcount:
             return

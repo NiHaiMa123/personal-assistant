@@ -11,10 +11,11 @@ import time
 
 ROOT = Path(os.environ["PA_PROJECT_ROOT"])
 REPO = ROOT / "repo"
-STATE = ROOT / "abcd-run"
-PUBLIC = Path("/var/lib/pa-abcd-alert")
+CONTINUITY = os.environ.get("PA_GOAL") == "continuity"
+STATE = ROOT / ("continuity-run" if CONTINUITY else "abcd-run")
+PUBLIC = Path("/var/lib/pa-continuity-alert" if CONTINUITY else "/var/lib/pa-abcd-alert")
 PROGRAM = ROOT / "cli-3000.15.14/bin/devin"
-WORK = "pa-abcd-worker.service"
+WORK = "pa-continuity-worker.service" if CONTINUITY else "pa-abcd-worker.service"
 OBSERVED = Path("/var/lib/pa-abcd-dev/observed")
 CONTROL = Path("/var/lib/pa-abcd-dev/control")
 HOUR = 3600
@@ -114,6 +115,10 @@ def worker():
         "the writing fixture and forgetting in the same conversation. Address actual gaps; record the "
         "commit, real verification and any needed targeted rollout in docs/progress.md. Do not repeat "
         "the fixed-account migration. Stay within A-D. Complete per the original completion protocol.")
+    if CONTINUITY:
+        objective = ("Implement and deploy all four slices of docs/goal-qq-task-continuity.md on main. "
+                     "Read that goal, plan.md and docs/progress.md first. Start now with actual code. "
+                     "Use the current daily model for acceptance. Follow that document's completion and incident protocol.")
     send("abcd", "/goal " + " ".join(objective.split()))
     while not (STATE / "incident").exists() and not (STATE / "finished").exists():
         if mux("abcd", "has-session", "-t", "abcd").returncode:
@@ -134,7 +139,8 @@ def snapshot():
                 dirty=len(git("status","--porcelain").splitlines()),
                 worker=run(["systemctl","is-active",WORK]).stdout.strip(),
                 qq=run(["systemctl","is-active","pa-qq.service"]).stdout.strip(),
-                goal_running="goal running" in pane.lower(), goal_paused="goal paused" in pane.lower(),
+                goal_running="goal running" in " ".join(pane.strip().splitlines()[-5:]).lower(),
+                goal_paused="goal paused" in " ".join(pane.strip().splitlines()[-5:]).lower(),
                 tool_events_in_view=sum(l.lstrip().startswith("✓") for l in pane.splitlines()),
                 approval_wait="↵ confirm" in pane[-1200:] and "Deny" in pane[-1200:],
                 worker_cpu=run(["systemctl","show",WORK,"-p","CPUUsageNSec","--value"]).stdout.strip(),
@@ -197,7 +203,8 @@ def monitor():
                                       (info["qq"] != "active", "service_failure")]:
                 if condition:
                     fault(reason, info)
-            send("hourly", " ".join(REVIEW.split()) + " Snapshot: " + json.dumps(info,ensure_ascii=False))
+            review = REVIEW.replace("deployed A-D", "deployed QQ session recovery, steering, stop/resume and file delivery") if CONTINUITY else REVIEW
+            send("hourly", " ".join(review.split()) + " Snapshot: " + json.dumps(info,ensure_ascii=False))
             pending = (info, now)
             next_round += HOUR
         if now-ready > 120 and not (STATE / "finished").exists():
