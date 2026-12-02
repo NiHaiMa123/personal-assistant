@@ -70,6 +70,10 @@ case "$4" in
     caption-handoff) drill=deploy.caption_handoff_oneshot ;;
     follow-delivery) drill=deploy.follow_delivery_oneshot ;;
     abcd-memory) drill=deploy.abcd_memory_oneshot ;;
+    continuity-slice1) drill=deploy.continuity_slice1_oneshot ; timeout=590s ;;
+    continuity-slice2) drill=deploy.continuity_slice2_oneshot ; timeout=590s ;;
+    continuity-slice3) drill=deploy.continuity_slice3_oneshot ; timeout=590s ;;
+    continuity-slice4) drill=deploy.continuity_slice4_oneshot ; timeout=590s ;;
     devin-session) drill=deploy.devin_session_oneshot ;;
     qq-dialogue) drill=deploy.qq_dialogue_oneshot ;;
     profile-dialogue) drill=deploy.profile_dialogue_oneshot ;;

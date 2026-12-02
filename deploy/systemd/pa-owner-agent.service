@@ -10,12 +10,13 @@ StateDirectory=pa-owner-agent
 StateDirectoryMode=0700
 RuntimeDirectory=pa-owner-agent
 RuntimeDirectoryMode=0750
+ReadWritePaths=/var/lib/pa-qq-delivery
 WorkingDirectory=@CODE@
 Environment=HOME=/var/lib/pa-owner-agent LANG=C.UTF-8
 Environment=PATH=/opt/pa-owner-tools/bin:/usr/local/bin:/usr/bin:/bin
 LoadCredential=devin-login:/var/lib/pa-brain/.local/share/devin/credentials.toml
 BindReadOnlyPaths=@VENDOR@:/run/pa-owner-agent/vendor
-ExecStart=/usr/bin/python3 -B -m assistant_cli.agent_runtime --state /var/lib/pa-owner-agent
+ExecStart=/usr/bin/python3 -B -m assistant_cli.agent_runtime --state /var/lib/pa-owner-agent --ledger /var/lib/pa-qq-delivery/ledger.sqlite
 ProtectSystem=strict
 ProtectHome=yes
 ProtectProc=invisible

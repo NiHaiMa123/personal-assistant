@@ -67,6 +67,13 @@ def connect(path):
 def init(db):
     with db:
         db.executescript(SCHEMA)
+    try:
+        import os
+        path = db.execute("PRAGMA database_list").fetchone()[2]
+        if path and os.path.isfile(path) and os.stat(path).st_uid == os.geteuid():
+            os.chmod(path, 0o660)
+    except (OSError, TypeError, IndexError):
+        pass
 
 
 @contextmanager
