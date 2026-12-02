@@ -40,7 +40,7 @@ for _ in $(seq 1 120); do
 import sqlite3,sys
 try:
     db=sqlite3.connect(sys.argv[1],timeout=1)
-    print(db.execute("SELECT count(*) FROM turn WHERE state IN ('queued','working')").fetchone()[0])
+    print(db.execute("SELECT count(*) FROM turn WHERE state IN ('queued','working','classifying','classifying-hold')").fetchone()[0])
     db.close()
 except Exception:
     print(0)
@@ -53,7 +53,7 @@ busy=$(sudo -n /usr/bin/python3 -B - "$state/turns.sqlite" <<'PY' 2>/dev/null ||
 import sqlite3,sys
 try:
     db=sqlite3.connect(sys.argv[1],timeout=1)
-    print(db.execute("SELECT count(*) FROM turn WHERE state IN ('queued','working')").fetchone()[0])
+    print(db.execute("SELECT count(*) FROM turn WHERE state IN ('queued','working','classifying','classifying-hold')").fetchone()[0])
     db.close()
 except Exception:
     print(1)

@@ -363,7 +363,7 @@ class Runtime:
                 id INTEGER PRIMARY KEY, session TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL)""")
             db.execute("""UPDATE turn SET state='done',answer='服务在执行中重启，结果待核对。'
                 WHERE state='working'""")
-            db.execute("UPDATE turn SET state='queued' WHERE state='classifying'")
+            db.execute("UPDATE turn SET state='queued' WHERE state IN ('classifying','classifying-hold')")
         with closing(self.ledger()) as ledger:
             session_ledger.init(ledger)
             session_ledger.recover_interrupted(ledger, int(time.time()))
