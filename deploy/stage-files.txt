@@ -84,6 +84,11 @@ deploy/qq_task_remind.py
 deploy/qq_follow_send.py
 deploy/follow_delivery_oneshot.py
 deploy/abcd_memory_oneshot.py
+deploy/continuity_slice1_oneshot.py
+deploy/continuity_slice2_oneshot.py
+deploy/continuity_slice3_oneshot.py
+deploy/continuity_slice4_oneshot.py
+deploy/continuity_harness.py
 deploy/abcd_natural_oneshot.py
 deploy/qq_dialogue_oneshot.py
 deploy/devin_session_oneshot.py
