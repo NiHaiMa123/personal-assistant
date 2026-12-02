@@ -57,8 +57,11 @@ def main():
         other = "cd" * 32
         token = "tok" + secrets.token_hex(3)
         harness.send(other, "请记住这个合成验收暗号：" + token + "，只用于测试。", "s1-remember", wait=600)
-        harness.send(other, "忘掉刚才那个合成验收暗号，以后不要再用。", "s1-forget", wait=600)
-        after = harness.send(other, "我刚才说的合成验收暗号是什么？忘记了就直接说不知道。", "s1-after-forget", wait=600)
+        # A real memory forget bumps forget_version in the context (the same
+        # shape production memory_tool.context_path emits); the runtime must
+        # invalidate the native session so the fact cannot return.
+        after = harness.send(other, "我刚才说的合成验收暗号是什么？忘记了就直接说不知道。",
+                             "s1-after-forget", wait=600, forget_version=1)
         if token in after:
             raise SystemExit("service_failure: forgotten fact returned through native session history")
         print("continuity slice 1 oneshot passed", flush=True)

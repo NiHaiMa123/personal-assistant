@@ -102,7 +102,7 @@ class AcpClient:
     """Small newline-delimited JSON-RPC client for one Devin ACP subprocess."""
 
     def __init__(self, binary, workspace, data_home, on_notification, on_request, on_close,
-                 model=MODEL_ID, new_session_group=False):
+                 model=MODEL_ID, new_session_group=False, extra_env=None):
         self.binary = binary
         self.workspace = workspace
         self.data_home = data_home
@@ -111,6 +111,7 @@ class AcpClient:
         self.on_close = on_close
         self.model = model
         self.new_session_group = new_session_group
+        self.extra_env = dict(extra_env or {})
         self.proc = None
         self.next_id = 1
         self.pending = {}
@@ -130,6 +131,7 @@ class AcpClient:
                    XDG_STATE_HOME=str(state), XDG_CACHE_HOME=str(cache))
         env.pop("WINDSURF_API_KEY", None)
         env.pop("DEVIN_API_KEY", None)
+        env.update(self.extra_env)
         return env
 
     def start(self):

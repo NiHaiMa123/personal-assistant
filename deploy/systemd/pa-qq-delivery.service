@@ -1,0 +1,24 @@
+[Unit]
+Description=Personal assistant QQ file delivery transport
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pa-qq
+Group=pa-qq
+Environment=PYTHONPATH=/opt/personal-assistant/current
+Environment=PA_QQ_STATE=/var/lib/pa-qq
+LoadCredential=config:/etc/personal-assistant/config
+ExecStart=/usr/bin/python3 -B -m assistant_cli.qq_delivery --ledger /var/lib/pa-qq-delivery/ledger.sqlite
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/pa-qq-delivery
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

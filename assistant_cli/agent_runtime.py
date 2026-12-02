@@ -162,9 +162,15 @@ class NativeSession:
         home = self.data_home()
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._credentials_link()
+        extra = {"PA_OWNER_SESSION": self.qq_session, "PA_QQ_SESSION": self.qq_session,
+                 "PA_AGENT_WORKSPACE": str(workspace), "PA_AGENT_SOCKET": SOCKET,
+                 "PYTHONPATH": str(ROOT)}
+        for inherited in ("PA_OWNER_TOOLS_SOCKET",):
+            if os.environ.get(inherited):
+                extra[inherited] = os.environ[inherited]
         client = AcpClient(binary, workspace, home, self._notification, self._agent_request,
                            self._client_closed, model=options.get("model") or "swe-2-high",
-                           new_session_group=True)
+                           new_session_group=True, extra_env=extra)
         client.start()
         row = self.runtime.native_row(self.qq_session, self.role)
         params = {"cwd": str(workspace), "mcpServers": []}

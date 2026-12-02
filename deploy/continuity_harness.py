@@ -62,6 +62,7 @@ class Harness:
         self.start_runtime()
 
     def start_runtime(self):
+        self.agent_socket.unlink(missing_ok=True)
         self.runtime = Runtime(self.root / "agent-state")
         self.agent_server = socketserver.ThreadingUnixStreamServer(str(self.agent_socket), agent_runtime.Handler)
         self.agent_server.runtime = self.runtime
@@ -72,12 +73,16 @@ class Harness:
         self.runtime.close()
         self.agent_server.shutdown()
         self.agent_server.server_close()
+        self.agent_socket.unlink(missing_ok=True)
         self.start_runtime()
 
-    def send(self, session, text, label, images=None, wait=600):
+    def send(self, session, text, label, images=None, wait=600, forget_version=None):
         mid = "continuity-" + label + "-" + secrets.token_hex(4)
+        memory = {"available": True, "records": [], "forget_version": 0}
+        if forget_version is not None:
+            memory["forget_version"] = forget_version
         payload = {"session": session, "text": text,
-                   "context": {"message_id": mid, "memory": {}}, "message_id": mid}
+                   "context": {"message_id": mid, "memory": memory}, "message_id": mid}
         if images:
             payload["images"] = images
         import json as jsonlib, socket
