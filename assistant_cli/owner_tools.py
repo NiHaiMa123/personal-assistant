@@ -27,8 +27,9 @@ def main():
     text = args.text
     if text is None and args.tool in ("lookup", "knowledge", "reset", "follow", "reminders", "profile", "memory", "project-message"):
         text = sys.stdin.buffer.read(6001).decode()
-    print(exchange("/run/pa-qq-chat/chat.sock", {"tool": args.tool, "session": os.environ["PA_OWNER_SESSION"],
-                                                  "text": text or ""}))
+    endpoint = os.environ.get("PA_OWNER_TOOLS_SOCKET", "/run/pa-qq-chat/chat.sock")
+    print(exchange(endpoint, {"tool": args.tool, "session": os.environ["PA_OWNER_SESSION"],
+                              "text": text or ""}))
 
 
 if __name__ == "__main__":

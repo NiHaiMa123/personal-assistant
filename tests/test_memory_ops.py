@@ -60,6 +60,57 @@ class MemoryOpsTests(unittest.TestCase):
         rows=self.db.execute("SELECT count(*) FROM memory WHERE key='写作时间'").fetchone()[0]
         self.assertEqual(rows,1)
 
+
+    def test_extracts_paraphrased_recurring_activity_exception_and_explicit_fact(self):
+        memory_ops.record_event(self.db,scope="demo",message_id="m-paraphrase",session="s"*64,
+                                content="以后周二下午我一般先整理阳台，记住这个长期安排。",now=100,attachments=[])
+        result=memory_ops.extract_one(self.db,scope="demo",worker="test",now=110)
+        self.assertEqual(result["status"],"done")
+        rows=memory_ops.search(self.db,scope="demo",query="什么时候适合安排大扫除",now=200)
+        self.assertEqual(rows[0]["key"],"整理阳台时间")
+        self.assertIn("周二下午",rows[0]["value"])
+        writes=memory_ops.infer("本周破例，改成周四下午整理阳台。","demo","m-exception","s"*64,300)
+        self.assertEqual(writes[0]["role"],"exception")
+        self.assertIsNotNone(writes[0]["valid_to"])
+        writes=memory_ops.infer("请记住，我的验收暗号是蓝伞7391。","demo","m-fact","s"*64,300)
+        self.assertEqual((writes[0]["key"],writes[0]["value"]),("验收暗号","蓝伞7391"))
+
+
+    def test_forget_by_record_suppresses_same_source_and_dependent_exception(self):
+        memory_ops.record_event(self.db,scope="demo",message_id="m-source",session="s"*64,
+                                content="请记住，我的验收暗号是蓝伞abcd。",now=100,attachments=[])
+        claim=memory_ops.claim_event(self.db,scope="demo",worker="test",now=101)[0]
+        base=memory_ops.write_fact(self.db,scope="demo",kind="owner_fact",key="验收暗号",value="蓝伞abcd",
+                                   source="本人 QQ 陈述",now=102,source_message_id="m-source",operation="write")
+        duplicate=memory_ops.write_fact(self.db,scope="demo",kind="owner_fact",key="合成验收暗号",value="蓝伞abcd",
+                                        source="本人陈述",now=103,source_message_id="m-source",operation="extract")
+        self.assertEqual(base,duplicate)
+        memory_ops.write_fact(self.db,scope="demo",kind="owner_fact",key="验收暗号",value="临时例外蓝伞abcd",
+                              source="本人陈述",now=104,valid_from=200,valid_to=300,role="exception",
+                              source_message_id="m-exception",operation="write")
+        result=memory_ops.forget(self.db,scope="demo",now=105,record_ids=[base])
+        self.assertEqual(len(result["forgotten_ids"]),2)
+        state=self.db.execute("SELECT state FROM memory_event WHERE message_id='m-source'").fetchone()[0]
+        self.assertEqual(state,"suppressed")
+        writes=memory_ops.infer("请记住，我的验收暗号是蓝伞abcd。","demo","m-source","s"*64,106)
+        stale=memory_ops.complete_event(self.db,scope="demo",event_id=claim["id"],token=claim["claim_token"],
+                                        expected_forget_version=claim["forget_version"],writes=writes,now=106)
+        self.assertEqual(stale,"forgotten_before_write")
+        self.assertEqual(memory_ops.search(self.db,scope="demo",query="验收暗号",now=250),[])
+
+
+    def test_exception_correction_replaces_prior_exception_and_replays_once(self):
+        first=memory_ops.write_fact(self.db,scope="demo",kind="preference",key="写作时间",value="本周例外：周四上午写",
+            source="本人陈述",now=10,valid_from=100,valid_to=200,role="exception")
+        second=memory_ops.write_fact(self.db,scope="demo",kind="preference",key="写作时间",value="本周例外：周五上午写",
+            source="本人更正",now=20,valid_from=100,valid_to=200,role="exception")
+        replay=memory_ops.write_fact(self.db,scope="demo",kind="preference",key="写作时间",value="本周例外：周五上午写",
+            source="本人更正",now=20,valid_from=100,valid_to=200,role="exception")
+        self.assertNotEqual(first,second)
+        self.assertEqual(second,replay)
+        rows=memory_ops.search(self.db,scope="demo",query="写作",now=150)
+        self.assertEqual([row["value"] for row in rows],["本周例外：周五上午写"])
+
     def test_memory_tool_forget_reports_success_and_resets_future_history(self):
         memory_ops.write_fact(self.db,scope="personal-assistant",kind="preference",key="写作时间",value="周三上午",
                               source="本人陈述",now=1,source_message_id="m1")

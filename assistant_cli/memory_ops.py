@@ -1,6 +1,6 @@
 """Versioned owner memory writes, extraction claims, recall filtering and forgetting."""
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -79,8 +79,17 @@ def atomic(db):
     else: db.commit()
 
 
-def opkey(scope,message_id,kind,key,operation):
-    return hashlib.sha256("\0".join([scope,message_id or "manual",kind,key,operation]).encode()).hexdigest()
+def opkey(scope,message_id,kind,key,operation,value="",valid_from=None,valid_to=None,role=BASELINE):
+    parts=[scope,message_id or "manual",kind,key,operation,value,str(valid_from),str(valid_to),role]
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def _overlap_text(left,right):
+    if not left or not right: return False
+    if left in right or right in left: return min(len(left),len(right))>=4
+    units=lambda x:{x[i:i+2] for i in range(max(1,len(x)-1))}
+    a,b=units(left),units(right)
+    return bool(a&b) and len(a&b)/max(1,min(len(a),len(b)))>=0.55
 
 
 def _write(db,*,scope,kind,key,value,source,now,valid_from=None,valid_to=None,role=BASELINE,
@@ -91,9 +100,16 @@ def _write(db,*,scope,kind,key,value,source,now,valid_from=None,valid_to=None,ro
     valid_from=now if valid_from is None else int(valid_from)
     if valid_to is not None: valid_to=int(valid_to)
     if valid_to is not None and valid_to<=valid_from: raise ValueError("memory validity must be positive")
-    operation_key=operation_key or opkey(scope,source_message_id,kind,key,operation)
+    operation_key=operation_key or opkey(scope,source_message_id,kind,key,operation,value,valid_from,valid_to,role)
     prior=db.execute("SELECT * FROM memory WHERE scope=? AND operation_key=?",(scope,operation_key)).fetchone()
     if prior: return prior["id"],False
+    if source_message_id:
+        same_source=db.execute("""SELECT * FROM memory WHERE scope=? AND source_message_id=? AND forgotten IS NULL
+            AND superseded IS NULL""",(scope,source_message_id)).fetchall()
+        for existing in same_source:
+            if _overlap_text(existing["value"],value) or (existing["kind"]==kind and
+                    (existing["key"]==key or _overlap_text(existing["key"],key))):
+                return existing["id"],False
     if role==BASELINE:
         old=db.execute("""SELECT * FROM memory WHERE scope=? AND kind=? AND key=? AND superseded IS NULL
             AND forgotten IS NULL AND record_role='baseline'""",(scope,kind,key)).fetchone()
@@ -108,10 +124,15 @@ def _write(db,*,scope,kind,key,value,source,now,valid_from=None,valid_to=None,ro
         base=db.execute("""SELECT id FROM memory WHERE scope=? AND kind=? AND key=? AND superseded IS NULL
             AND forgotten IS NULL AND record_role='baseline'""",(scope,kind,key)).fetchone()
         base_id=base["id"] if base else None
-        overlap=db.execute("""SELECT id FROM memory WHERE scope=? AND kind=? AND key=? AND superseded IS NULL
+        overlaps=db.execute("""SELECT * FROM memory WHERE scope=? AND kind=? AND key=? AND superseded IS NULL
             AND forgotten IS NULL AND record_role='exception' AND valid_from<? AND (valid_to IS NULL OR valid_to>?)""",
-            (scope,kind,key,valid_to,valid_from)).fetchone()
-        if overlap: raise ValueError("exception overlaps an existing exception")
+            (scope,kind,key,valid_to,valid_from)).fetchall()
+        for old_exception in overlaps:
+            if (old_exception["value"],old_exception["source"],old_exception["valid_from"],old_exception["valid_to"]) == (value,source,valid_from,valid_to):
+                return old_exception["id"],False
+            if old_exception["since"]>now: raise ValueError("cannot replace with retroactive write")
+        for old_exception in overlaps:
+            db.execute("UPDATE memory SET superseded=? WHERE id=?",(now,old_exception["id"]))
     cur=db.execute("""INSERT INTO memory(scope,kind,key,value,source,since,superseded,expires,valid_from,valid_to,
         record_role,base_id,source_message_id,source_session,assertion,operation_key)
         VALUES(?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?)""",(scope,kind,key,value,source,now,valid_to,valid_from,valid_to,
@@ -155,11 +176,20 @@ def search(db,*,scope,query,now,limit=8):
         AND (expires IS NULL OR expires>?)""",(scope,now,now,now)).fetchall()
     rows=effective_rows(rows,now)
     terms=[t.casefold() for t in re.findall(r"[\w\u4e00-\u9fff]+",query or "")][:8]
+    synonym_groups=(("写","写作","创作","文稿"),("整理","打扫","清洁","家务","阳台","大扫除"),
+                    ("运动","锻炼","羽毛球","跑步"),("读","读书","阅读","看书"))
+    scheduling=bool(re.search(r"讨论|会议|约|安排|腾出|空出|时间|什么时候|何时|哪天|周几",query or ""))
     ranked=[]
     for row in rows:
         hay=(row["key"]+" "+row["value"]).casefold()
         hits=sum(t in hay for t in terms)
         boost=2 if row["kind"] in ("preference","habit","decision") else 0
+        if scheduling and row["kind"] in ("preference","habit") and row["key"].endswith("时间"):
+            boost+=2
+        for group in synonym_groups:
+            if any(word in (query or "") for word in group) and any(word in hay for word in group):
+                boost+=3
+                break
         if terms and not hits and not boost: continue
         ranked.append((hits+boost,row["since"],row["id"],row))
     ranked.sort(reverse=True)
@@ -205,18 +235,63 @@ def complete_event(db,*,scope,event_id,token,expected_forget_version,writes,now)
     return {"status":"done","memory_ids":made}
 
 
+def _week_bounds(now,weeks=0):
+    zone=timezone(timedelta(hours=8))
+    day=datetime.fromtimestamp(now,zone).date()
+    start=datetime.combine(day-timedelta(days=day.weekday()-7*weeks),datetime.min.time(),zone)
+    return int(start.timestamp()),int((start+timedelta(days=7)).timestamp())
+
+
+def _schedule_parts(text):
+    m=re.search(r"(周[一二三四五六日天])(早上|上午|中午|下午|晚上|晚间)?",text)
+    if not m: return None
+    rest=re.split(r"[，。；,.!?！？]",text[m.end():],1)[0][:40]
+    rest=re.sub(r"^(?:我)?(?:通常|一般|习惯|常常|经常|都)?(?:会|要)?(?:先)?","",rest)
+    rest=re.sub(r"^(?:安排|用来|用于)","",rest).strip("的了啊 ")
+    if len(rest)>24 or not rest or any(word in rest for word in ("记住","记忆","这个长期安排")):
+        rest=re.sub(r"(?:记住|记忆|这个长期安排).*$", "", rest).strip("的了啊 ")
+    activity=rest or "安排"
+    return m.group(1)+(m.group(2) or ""),activity
+
+
+def _write_item(scope,kind,key,value,source,now,message_id,session,role=BASELINE,valid_from=None,valid_to=None):
+    return dict(scope=scope,kind=kind,key=key[:120],value=value[:1000],source=source,now=now,
+                valid_from=valid_from,valid_to=valid_to,role=role,source_message_id=message_id,
+                source_session=session,operation="extract")
+
+
 def infer(content,scope,message_id,session,now):
+    """Conservative deterministic extraction for explicit or clearly recurring owner statements."""
     text=" ".join((content or "").split())
     writes=[]
-    m=re.search(r"我通常(周[一二三四五六日天])(上午|下午|晚上)?写(?:东西|作)",text)
-    if m:
-        value="通常"+m.group(1)+(m.group(2) or "")+"写东西"
-        writes.append(dict(scope=scope,kind="preference",key="写作时间",value=value,source="本人陈述",now=now,
-                           source_message_id=message_id,source_session=session,operation="extract"))
-    elif re.search(r"以后.*(周[一二三四五六日天]).*写(?:东西|作)",text):
-        day=re.search(r"(周[一二三四五六日天])",text).group(1)
-        writes.append(dict(scope=scope,kind="preference",key="写作时间",value="以后"+day+"写东西",source="本人更正",now=now,
-                           source_message_id=message_id,source_session=session,operation="extract"))
+    parts=_schedule_parts(text)
+    explicit=bool(re.search(r"记住|记一下|帮我记住",text))
+    habitual=bool(re.search(r"通常|一般|习惯|常常|经常|以后",text))
+    exception=bool(re.search(r"本周|这周|下周",text) and re.search(r"破例|例外|改成|改为|挪到",text))
+    correction=bool(re.search(r"以后.*(?:挪到|改成|改为)",text))
+    if parts and (explicit or habitual or exception or correction):
+        when,activity=parts
+        key=(activity+"时间") if activity not in ("写东西","写作") else "写作时间"
+        manner="以后" if correction else "通常" if "通常" in text else "一般" if "一般" in text else "习惯" if "习惯" in text else ""
+        value=(manner+when+activity).strip()
+        if exception:
+            weeks=1 if "下周" in text else 0
+            start,end=_week_bounds(now,weeks)
+            writes.append(_write_item(scope,"preference",key,("下周例外：" if weeks else "本周例外：")+value,
+                                      "本人陈述",now,message_id,session,role=EXCEPTION,valid_from=start,valid_to=end))
+        else:
+            source="本人更正" if correction else "本人陈述"
+            writes.append(_write_item(scope,"preference",key,value,source,now,message_id,session))
+        return writes
+    if explicit:
+        body=re.sub(r"^.*?(?:帮我记住|记住|记一下)[，,：:]?","",text,1).strip(" 。，,")
+        body=re.sub(r"(?:这个)?(?:长期安排|永久偏好|长期偏好)$", "", body).strip(" 。，,")
+        if body:
+            pair=re.search(r"我的(.{1,24}?)是(.{1,120})",body)
+            key=pair.group(1) if pair else "本人交代"
+            value=(pair.group(2) if pair else body).strip(" 。，,")
+            if value:
+                writes.append(_write_item(scope,"owner_fact",key,value,"本人陈述",now,message_id,session))
     return writes
 
 
@@ -246,13 +321,22 @@ def forget(db,*,scope,now,record_ids=(),key=None,fragment=None,source_message_id
         version=db.execute("SELECT forget_version FROM memory_revision WHERE scope=?",(scope,)).fetchone()[0]
         db.execute("INSERT INTO memory_forget(scope,forget_version,selector,created) VALUES(?,?,?,?)",
                    (scope,version,json.dumps(selector,ensure_ascii=False),now))
+        while True:
+            extra={row["id"] for row in db.execute("SELECT * FROM memory WHERE scope=? AND forgotten IS NULL",(scope,)).fetchall()
+                     if row["base_id"] in ids or (row["record_role"]==EXCEPTION and row["key"] in
+                        {r["key"] for r in rows if r["id"] in ids})}
+            extra-=ids
+            if not extra: break
+            ids.update(extra)
+        source_ids={source_message_id} if source_message_id else set()
+        source_ids.update(row["source_message_id"] for row in rows if row["id"] in ids and row["source_message_id"])
         for mid in sorted(ids): db.execute("UPDATE memory SET forgotten=? WHERE id=? AND forgotten IS NULL",(now,mid))
         if fragment:
             db.execute("UPDATE memory_event SET state='suppressed' WHERE scope=? AND state IN ('pending','claimed') AND content LIKE ?",
                        (scope,"%"+fragment+"%"))
-        if source_message_id:
+        for source in sorted(source_ids):
             db.execute("UPDATE memory_event SET state='suppressed' WHERE scope=? AND state IN ('pending','claimed') AND message_id=?",
-                       (scope,source_message_id))
+                       (scope,source))
         bump(db,scope,None,"forget",None,now)
     flush_index(db,scope)
     return {"status":"forgotten","forget_version":version,"forgotten_ids":sorted(ids),"reset_required":True}

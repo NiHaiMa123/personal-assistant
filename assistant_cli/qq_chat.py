@@ -236,7 +236,8 @@ class Conversation:
                 return "这条消息太长，请分开发。"
             if dev_session.contains_secret(text) or re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_)[A-Za-z0-9_-]{16,}", text):
                 return "这条消息里可能有密钥。请删去后再发。"
-            context = {"project": project_context(), "owner_scope": self.owner_scope}
+            context = {"project": project_context(), "owner_scope": self.owner_scope,
+                       "now": int(time.time()), "beijing_time": datetime.now(BEIJING).strftime("%Y-%m-%d %H:%M:%S %Z")}
             if message_id:
                 context["message_id"] = message_id
             context["tasks"] = owner_context.task_packet(self.task_db)
