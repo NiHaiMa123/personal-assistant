@@ -1,0 +1,151 @@
+"""QQ C2C file delivery transport daemon.
+
+Polls the shared session ledger, uploads registered artifacts with
+srv_send_msg=false, then sends the media message and records each platform
+outcome separately.  Uploads carry no user-visible effect, so ambiguous
+uploads are retried; a send whose result is unknown becomes unknown and is
+never resent automatically.
+"""
+import argparse
+import asyncio
+from contextlib import closing
+import base64
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+from . import session_ledger
+
+STATE = Path("/var/lib/pa-qq")
+LEDGER = Path("/var/lib/pa-qq-delivery/ledger.sqlite")
+MAX_BATCH = 2
+
+
+def load_owner(state=STATE):
+    owner = (state / "owner").read_text().strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{12,128}", owner):
+        raise ValueError("invalid owner")
+    return owner
+
+
+async def platform_phase(row, cfg, owner, phase, file_ref=None):
+    """Run exactly one platform phase.  phase=upload returns the file_ref;
+    phase=send returns the message receipt.  Any raise means the result is
+    unknown to the caller."""
+    import httpx
+    from qqbot_agent_sdk import QQApiClient
+    from qqbot_agent_sdk.dto import RichMediaMessage, MessageToCreate, MediaInfo
+    logging.disable(logging.CRITICAL)
+    client = QQApiClient(cfg["app_id"], cfg["client_secret"])
+    async with httpx.AsyncClient() as http:
+        client.setup(http)
+        await client.ensure_token()
+        if phase == "upload":
+            media = RichMediaMessage(
+                file_type=row["file_type"], srv_send_msg=False,
+                file_data=base64.b64encode(row["body"]).decode("ascii"),
+                file_name=row["filename"])
+            reply = await asyncio.wait_for(client.upload_c2c_file(owner, media), timeout=60)
+            ref = (reply or {}).get("file_info") or (reply or {}).get("file_uuid")
+            if not isinstance(ref, str) or not ref:
+                raise RuntimeError("no_file_info")
+            return ref
+        message = MessageToCreate(msg_type=7, msg_id="", media=MediaInfo(file_info=file_ref))
+        sent = await asyncio.wait_for(client.post_c2c_message(owner, message), timeout=20)
+        receipt = (sent or {}).get("id")
+        if not isinstance(receipt, str) or not receipt:
+            raise RuntimeError("no_receipt")
+        return receipt
+
+
+def process_row(db, row, now, sender):
+    """Move one delivery forward across its persisted boundary.
+
+    sender(row, phase, file_ref) performs exactly one platform phase.
+    Uploads are idempotent; sends are not.  Returns the resulting state."""
+    delivery_id = row["id"]
+    file_ref = row["upload_ref"]
+    if not file_ref:
+        if not session_ledger.mark_uploading(db, delivery_id, now):
+            return "stale"
+        try:
+            file_ref = sender(row, "upload", None)
+        except Exception as exc:
+            if str(exc) == "rejected":
+                session_ledger.mark_failed(db, delivery_id, "platform rejected the upload", now)
+                return "failed"
+            # Ambiguous uploads are harmless and retried on a later pass.
+            return "uploading"
+        if not session_ledger.mark_uploaded(db, delivery_id, file_ref, now):
+            return "stale"
+    if not session_ledger.begin_send(db, delivery_id, now):
+        return "stale"
+    try:
+        receipt = sender(row, "send", file_ref)
+    except Exception:
+        # The platform may or may not have delivered the message; this row
+        # is never retried automatically.
+        session_ledger.mark_unknown(db, delivery_id, now)
+        return "unknown"
+    if not session_ledger.mark_sent(db, delivery_id, receipt, now):
+        return "receipt_conflict"
+    return "sent"
+
+
+def run_once(db, now, sender, *, limit=MAX_BATCH):
+    counts = {"claimed": 0, "sent": 0, "failed": 0, "unknown": 0, "left": 0}
+    rows = session_ledger.claim_deliveries(db, now, limit=limit)
+    counts["claimed"] = len(rows)
+    rows.extend(session_ledger.resumable_deliveries(db, now, limit=limit))
+    for row in rows:
+        outcome = process_row(db, row, now, sender)
+        if outcome in counts:
+            counts[outcome] += 1
+        else:
+            counts["left"] += 1
+    return counts
+
+
+def serve(db_path, cfg_provider, owner_provider, *, interval=2.0, sender=None, once=False):
+    with closing(session_ledger.connect(db_path)) as db:
+        session_ledger.init(db)
+        recovered = session_ledger.recover_interrupted(db, int(time.time()))
+        if recovered["unknown"]:
+            print("QQ delivery recovered unknown sends: " + str(recovered["unknown"]), flush=True)
+        while True:
+            now = int(time.time())
+            cfg = cfg_provider()
+            owner = owner_provider()
+            use = sender
+            if use is None:
+                def use(row, phase, file_ref):
+                    return asyncio.run(platform_phase(row, cfg, owner, phase, file_ref))
+            counts = run_once(db, now, use)
+            if once:
+                return counts
+            if any(counts[key] for key in ("claimed", "sent", "failed", "unknown")):
+                print("QQ file deliveries " + json.dumps(counts, separators=(",", ":")), flush=True)
+            time.sleep(interval)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ledger", type=Path, default=LEDGER)
+    parser.add_argument("--once", action="store_true")
+    args = parser.parse_args(argv)
+    if os.geteuid() == 0:
+        parser.error("run under the QQ service account")
+    cfg = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "config").read_text())
+    return serve(args.ledger, lambda: cfg, lambda: load_owner(), once=args.once)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(0 if main() is not False else 4)
+    except Exception as exc:
+        print("QQ file delivery failed: " + type(exc).__name__, file=sys.stderr)
+        sys.exit(4)

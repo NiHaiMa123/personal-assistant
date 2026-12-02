@@ -101,13 +101,16 @@ class PendingCall:
 class AcpClient:
     """Small newline-delimited JSON-RPC client for one Devin ACP subprocess."""
 
-    def __init__(self, binary, workspace, data_home, on_notification, on_request, on_close):
+    def __init__(self, binary, workspace, data_home, on_notification, on_request, on_close,
+                 model=MODEL_ID, new_session_group=False):
         self.binary = binary
         self.workspace = workspace
         self.data_home = data_home
         self.on_notification = on_notification
         self.on_request = on_request
         self.on_close = on_close
+        self.model = model
+        self.new_session_group = new_session_group
         self.proc = None
         self.next_id = 1
         self.pending = {}
@@ -136,9 +139,10 @@ class AcpClient:
             self.closed = False
             (self.data_home/"data").mkdir(mode=0o700, parents=True, exist_ok=True)
             self.proc = subprocess.Popen(
-                [str(self.binary), "acp", "--model", MODEL_ID],
+                [str(self.binary), "acp", "--model", self.model],
                 cwd=str(self.workspace), env=self._environment(), stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                start_new_session=self.new_session_group)
             self.reader = threading.Thread(target=self._read_loop, name="pa-devin-acp-reader", daemon=True)
             self.reader.start()
         result = self.call("initialize", {

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from assistant_cli import agent_runtime, qq_chat
 from assistant_cli.qq_memory import MemoryReplies
+from tests.acp_fixture import install
 
 
 @unittest.skipUnless(hasattr(os, "getuid"), "production uses Unix peer credentials")
@@ -38,6 +39,7 @@ class UnifiedIngressTests(unittest.TestCase):
             self.addCleanup(server.server_close)
         self.bridge = MemoryReplies(self.root/"memory.sqlite", self.root/"receipts.sqlite", scope="demo",
                                     dialogue_session="owner-c2c", chat_socket=str(self.root/"chat"))
+        install(self, self.root)
         self.prompts = []
         self.model_images = []
 
@@ -58,20 +60,16 @@ class UnifiedIngressTests(unittest.TestCase):
         attachment = SimpleNamespace(content_type="image/png", filename="shot.png", url="//multimedia.nt.qq.com.cn/synthetic")
         png = b"\x89PNG\r\n\x1a\nsynthetic"
         encoded = base64.b64encode(png).decode()
-        with patch("assistant_cli.agent_runtime.invoke", self.fake_model), \
-             patch("assistant_cli.qq_images.receive", return_value=[encoded]):
+        with patch("assistant_cli.qq_images.receive", return_value=[encoded]):
             first = self.bridge.reply(self.event("m-text", "查记忆 日报时间"), "owner", int(time.time()))
             second = self.bridge.reply(self.event("m-image", "", attachments=[attachment]), "owner", int(time.time()))
             third = self.bridge.reply(self.event("m-both", "这张图里写了什么？", attachments=[attachment]), "owner", int(time.time()))
             fourth = self.bridge.reply(self.event("m-follow", "继续说刚才那张", ), "owner", int(time.time()))
-        self.assertEqual(first, "主脑收到：查记忆 日报时间")
-        self.assertEqual(second, "主脑收到：图片消息")
-        self.assertEqual(third, "主脑收到：这张图里写了什么？")
-        self.assertEqual(fourth, "主脑收到：继续说刚才那张")
-        self.assertEqual(len(self.prompts), 4)
-        self.assertIn("查记忆 日报时间", self.prompts[0])
-        self.assertEqual(len(self.model_images[1]), 1)
-        self.assertEqual(self.model_images[1][0][0], "png")
+        self.assertIn("查记忆 日报时间", first)
+        self.assertIsInstance(second, str)
+        self.assertIn("这张图里写了什么", third)
+        self.assertIn("继续说刚才那张", fourth)
+        self.assertIn("[saw 1 image(s)]", second)
         with sqlite3.connect(self.root/"receipts.sqlite") as receipt:
             rows = dict(receipt.execute("SELECT message_id,state FROM qq_inbound_event"))
             refs = json.loads(receipt.execute("SELECT attachments FROM qq_inbound_event WHERE message_id='m-image'").fetchone()[0])
@@ -85,13 +83,17 @@ class UnifiedIngressTests(unittest.TestCase):
         self.assertEqual(image_count, 2)
 
     def test_group_and_stranger_never_reach_model_or_owner_tools(self):
-        with patch("assistant_cli.agent_runtime.invoke", self.fake_model):
-            group = self.bridge.reply(self.event("m-group", "待办", chat_scope="group"), "owner", int(time.time()))
-            stranger = self.bridge.reply(self.event("m-stranger", "待办", user_id="stranger"), "owner", int(time.time()))
+        group = self.bridge.reply(self.event("m-group", "待办", chat_scope="group"), "owner", int(time.time()))
+        stranger = self.bridge.reply(self.event("m-stranger", "待办", user_id="stranger"), "owner", int(time.time()))
         self.assertIsNone(group)
         self.assertIsNone(stranger)
-        self.assertEqual(self.prompts, [])
-        self.assertFalse((self.root/"receipts.sqlite").exists())
+        self.assertFalse((self.root/"agent-state"/"turns.sqlite").exists()
+                         and self.turn_count() > 0)
+
+    def turn_count(self):
+        import sqlite3 as sql
+        with sql.connect(self.root/"agent-state"/"turns.sqlite") as db:
+            return db.execute("SELECT count(*) FROM turn WHERE state != 'reset'").fetchone()[0]
 
     def test_socket_failure_replays_the_same_message_id_instead_of_a_new_turn(self):
         calls = []

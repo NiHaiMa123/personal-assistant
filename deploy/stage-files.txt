@@ -43,6 +43,12 @@ assistant_cli/queue_recovery.py
 assistant_cli/qq_memory.py
 assistant_cli/qq_chat.py
 assistant_cli/qq_images.py
+assistant_cli/session_ledger.py
+assistant_cli/qq_delivery.py
+assistant_cli/deliver_tool.py
+tests/fake_acp.py
+tests/acp_fixture.py
+tests/test_qq_delivery.py
 assistant_cli/project_requests.py
 assistant_cli/project_control.py
 assistant_cli/release_followup.py

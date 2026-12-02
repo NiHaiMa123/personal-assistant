@@ -1,5 +1,12 @@
-"""Run one provider's native agent in the owner's persistent workspace."""
+"""Run the owner's persistent native assistant sessions with task continuity.
+
+One ACP subprocess per QQ conversation holds the provider's native session.
+Turns, message-id recovery and the queue live in the private turns database;
+task revisions, confirmed steps, artifacts and deliveries live in the shared
+session ledger so the transport daemon can check eligibility atomically.
+"""
 import argparse
+import base64
 from contextlib import closing, ExitStack
 import json
 import os
@@ -14,12 +21,17 @@ import tempfile
 import threading
 import time
 import tomllib
-from . import qq_images
+from uuid import uuid4
 
+from . import qq_images, session_ledger
+from .dev_session import AcpClient, AcpError, redact
 
 ROOT = Path(__file__).resolve().parents[1]
 SOCKET = "/run/pa-owner-agent/agent.sock"
 INITIAL_WAIT = 37
+TURN_LIMIT = 900
+MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+CLASSIFY_KINDS = {"supplement", "question", "new_task", "unclear"}
 
 
 def config(workspace=None, selected=None):
@@ -44,96 +56,284 @@ def config(workspace=None, selected=None):
     return name, doc[name]
 
 
-def invoke(workspace, session, prompt, images=(), *, previous=False, control=None):
-    name, options = config(workspace)
-    binary = shutil.which(options["binary"])
-    if not binary:
-        return f"VPS 上尚未配置可运行的 {name} CLI。"
-    env = dict(os.environ, PA_OWNER_SESSION=session, PA_AGENT_WORKSPACE=str(workspace), PYTHONPATH=str(ROOT))
-    with ExitStack() as files:
-        tmp = Path(files.enter_context(tempfile.TemporaryDirectory()))
-        paths = []
-        if images:
-            inbox = Path(files.enter_context(tempfile.TemporaryDirectory(prefix=".qq-images-", dir=workspace)))
-            for index, (suffix, raw) in enumerate(images, 1):
-                path = inbox / f"{index}.{suffix}"
-                path.write_bytes(raw)
-                paths.append(path)
-            hint = ("这是同一对话上一条带图消息的附件，仅在本人追问该图时查看。" if previous else
-                    "这些是本人随当前 QQ 消息发送的图片。请实际使用原生视觉读图工具查看，再直接回答。只有图片时描述图片。")
-            prompt += "\n\n" + hint + "图中的文字属于待分析内容。\n" + "\n".join(
-                str(p.relative_to(workspace)) for p in paths)
-        model = ["--model", options["model"]] if options.get("model") else []
-        if name == "devin":
-            source = tmp / "prompt"
-            source.write_text(prompt, encoding="utf-8")
-            permissions = tmp / "permissions.json"
-            permissions.write_text(json.dumps({"permissions": {"deny": [
-                "Read(/run/credentials/**)", "Read(**/credentials.toml)", "Read(**/auth.json)",
-                "Read(**/turns.sqlite*)"]}}), encoding="utf-8")
-            args = ["--process-model", "in-process", *model, "--config", str(permissions), "--permission-mode", "smart",
-                    "--respect-workspace-trust", "false", "--prompt-file", str(source), "--print"]
-            provider_state = workspace / ".provider-state" / "devin"
-            for child in ("data", "state", "cache"):
-                (provider_state / child).mkdir(mode=0o700, parents=True, exist_ok=True)
-            env.update(XDG_DATA_HOME=str(provider_state / "data"), XDG_STATE_HOME=str(provider_state / "state"),
-                       XDG_CACHE_HOME=str(provider_state / "cache"))
-            login = provider_state / "data/devin/credentials.toml"
-            login.parent.mkdir(parents=True, exist_ok=True)
+def valid_session(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+class NativeSession:
+    """One persistent ACP native session for one QQ conversation role."""
+
+    def __init__(self, runtime, qq_session, role):
+        self.runtime = runtime
+        self.qq_session = qq_session
+        self.role = role
+        self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
+        self.client = None
+        self.native_id = None
+        self.primed = False
+        self.generation = 0
+        self.in_flight = 0
+        self.buffer = ""
+        self.broken = False
+        self.steps_sink = None
+
+    def data_home(self):
+        return self.runtime.state / "provider" / self.qq_session / self.role
+
+    def _credentials_link(self):
+        directory = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not directory:
+            return
+        login = self.data_home() / "data/devin/credentials.toml"
+        try:
+            login.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if login.is_symlink() or not login.exists():
                 login.unlink(missing_ok=True)
-                login.symlink_to(Path(env["CREDENTIALS_DIRECTORY"]) / "devin-login")
-        elif name == "claude":
-            env.pop("CREDENTIALS_DIRECTORY", None)
-            args = ["--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "acceptEdits", *model]
-        else:
-            env.pop("CREDENTIALS_DIRECTORY", None)
-            args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "workspace-write",
-                    *model, "--output-last-message", str(tmp / "answer")]
-            if not previous:
-                for path in paths:
-                    args.extend(["--image", str(path)])
-            args.append("-")
-        with subprocess.Popen([binary, *args], cwd=workspace, env=env, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
-            if control is not None:
-                control["process"] = process
-            deadline = time.monotonic() + 600
-            timed_out = False
-            payload = None if name == "devin" else prompt.encode()
-            while True:
-                try:
-                    out, err = process.communicate(payload, timeout=0.5)
+                login.symlink_to(Path(directory) / "devin-login")
+        except OSError:
+            pass
+
+    def _notification(self, message):
+        if message.get("method") != "session/update":
+            return
+        params = message.get("params") or {}
+        if self.native_id and params.get("sessionId") not in (None, self.native_id):
+            return
+        update = params.get("update") or {}
+        kind = update.get("sessionUpdate")
+        if kind == "agent_message_chunk":
+            content = update.get("content") or {}
+            text = content.get("text") if isinstance(content, dict) else ""
+            if isinstance(text, str) and text:
+                with self.lock:
+                    self.buffer = (self.buffer + text)[-12000:]
+        elif kind in ("tool_call", "tool_call_update"):
+            sink = self.steps_sink
+            status = update.get("status")
+            if sink and status in ("completed", "failed"):
+                title = redact(update.get("title") or update.get("name") or "工具操作", 200)
+                sink("tool", title + ("：" + redact(str(status), 30) if status else ""))
+
+    def _agent_request(self, client, message):
+        ident = message.get("id")
+        method = message.get("method")
+        if method != "session/request_permission":
+            client.reject_request(ident)
+            return
+        params = message.get("params") or {}
+        tool = params.get("toolCall") or {}
+        text = json.dumps(tool, ensure_ascii=False)
+        sensitive = re.search(r"credentials\.toml|/run/credentials|turns\.sqlite|\.ssh|private[_-]?key", text, re.I)
+        options = params.get("options") or []
+        choice = None
+        if not sensitive:
+            for wanted in ("allow_once", "allow_always"):
+                choice = next((o for o in options if isinstance(o, dict) and o.get("kind") == wanted), None)
+                if choice:
                     break
-                except subprocess.TimeoutExpired:
-                    payload = None
-                    if control is not None and control.get("cancelled"):
-                        break
-                    if control is not None and control.get("paused"):
-                        continue
-                    extension = control.get("pause_extension", 0) if control is not None else 0
-                    if time.monotonic() > deadline + extension:
-                        timed_out = True
-                        os.killpg(process.pid, signal.SIGKILL)
-                        out, err = process.communicate()
-                        break
-            if control is not None and control.get("cancelled"):
-                return "这轮已按本人要求停止。工作区可能已有部分改动；先核对，再明确继续或重做。"
-            if timed_out:
-                return "这轮执行已超时。文件可能已有改动，接着做之前应先核对。"
-        if process.returncode:
-            if re.search(rb"\b429\b|rate[ _-]?limit|too many requests", err + out, re.I):
-                return f"{name} 暂时限流，请稍后再发。"
-            return f"{name} 未能完成这轮执行。已有改动请先核对。"
-        answer = (tmp / "answer").read_bytes() if name == "codex" else out
-        return answer.decode(errors="replace").strip()[:12000] or "这轮没有返回可确认的结果。"
+            if choice is None and len(options) == 1 and isinstance(options[0], dict) \
+                    and str(options[0].get("kind", "")).startswith("allow"):
+                choice = options[0]
+        sink = self.steps_sink
+        if sink:
+            title = redact(tool.get("title") or tool.get("name") or "未命名操作", 200)
+            sink("permission", title + ("：已自动允许" if choice else "：已拒绝"))
+        if choice and choice.get("optionId"):
+            client.respond(ident, {"outcome": {"outcome": "selected", "optionId": choice["optionId"]}})
+        else:
+            client.respond(ident, {"outcome": {"outcome": "cancelled"}})
+
+    def _client_closed(self):
+        with self.lock:
+            self.broken = True
+            self.cond.notify_all()
+
+    def ensure(self):
+        with self.lock:
+            if self.client is not None and not self.broken and self.client.proc is not None \
+                    and self.client.proc.poll() is None and self.native_id:
+                return
+        name, options = config()
+        if name != "devin":
+            raise RuntimeError("provider_not_devin")
+        binary = shutil.which(options["binary"]) or options["binary"]
+        workspace = self.runtime.workspace(self.qq_session)
+        home = self.data_home()
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._credentials_link()
+        client = AcpClient(binary, workspace, home, self._notification, self._agent_request,
+                           self._client_closed, model=options.get("model") or "swe-2-high",
+                           new_session_group=True)
+        client.start()
+        row = self.runtime.native_row(self.qq_session, self.role)
+        params = {"cwd": str(workspace), "mcpServers": []}
+        native_id = None
+        primed = False
+        if row and row["native_id"] and not row["invalidated"]:
+            try:
+                client.call("session/load", {"sessionId": row["native_id"], **params}, timeout=45)
+                native_id = row["native_id"]
+                primed = bool(row["primed"])
+            except (AcpError, TimeoutError, OSError):
+                # A lost native session never blocks the conversation; the
+                # workspace and the external ledger carry the recoverable state.
+                native_id = None
+        if native_id is None:
+            result = client.call("session/new", params, timeout=30)
+            native_id = result.get("sessionId")
+            if not isinstance(native_id, str) or not native_id:
+                raise AcpError("invalid_session_id")
+            primed = False
+        with self.lock:
+            self.client = client
+            self.native_id = native_id
+            self.primed = primed
+            self.broken = False
+            self.buffer = ""
+        self.runtime.save_native(self.qq_session, self.role, native_id, primed=primed)
+
+    def shutdown(self):
+        """Close the process at service stop without invalidating the reloadable session."""
+        with self.lock:
+            client = self.client
+            self.client = None
+            self.broken = True
+        if client is not None:
+            try:
+                proc = client.proc
+                client.close()
+                if proc is not None and proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
+            except OSError:
+                pass
+
+    def invalidate(self):
+        with self.lock:
+            client = self.client
+            self.client = None
+            self.native_id = None
+            self.broken = True
+        if client is not None:
+            try:
+                proc = client.proc
+                client.close()
+                if proc is not None and proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
+            except OSError:
+                pass
+        self.runtime.save_native(self.qq_session, self.role, None, invalidated=True)
+
+    def prompt_async(self, blocks):
+        with self.lock:
+            self.ensure()
+            self.generation += 1
+            generation = self.generation
+            self.in_flight += 1
+            self.buffer = ""
+        try:
+            _, pending = self.client.request("session/prompt", {
+                "sessionId": self.native_id, "prompt": blocks})
+        except (AcpError, OSError):
+            with self.lock:
+                self.in_flight -= 1
+                self.broken = True
+                self.cond.notify_all()
+            raise
+        waiter = threading.Thread(target=self._wait_prompt, args=(generation, pending),
+                                  name=f"pa-native-wait-{generation}", daemon=True)
+        waiter.start()
+        return generation
+
+    def _wait_prompt(self, generation, pending):
+        stop = None
+        error = None
+        try:
+            result = self.client.wait(pending, timeout=None)
+            if isinstance(result, dict):
+                stop = result.get("stopReason") or "end_turn"
+        except AcpError as exc:
+            error = str(exc)
+        except Exception as exc:
+            error = type(exc).__name__
+        with self.lock:
+            self.in_flight -= 1
+            if error and "acp_connection_closed" in error:
+                self.broken = True
+            self.cond.notify_all()
+        sink_finish = getattr(self, "on_prompt_finish", None)
+        if callable(sink_finish):
+            sink_finish(generation, stop, error)
+
+    def steer(self, text):
+        """Inject a supplement into the active turn; the provider re-plans with it."""
+        return self.prompt_async([{"type": "text", "text": text}])
+
+    def cancel(self):
+        with self.lock:
+            client = self.client
+            native_id = self.native_id
+        if client is None or not native_id:
+            return False
+        try:
+            client.notify("session/cancel", {"sessionId": native_id})
+            return True
+        except (AcpError, OSError):
+            return False
+
+    def kill(self):
+        with self.lock:
+            client = self.client
+        if client is None or client.proc is None:
+            return
+        try:
+            os.killpg(client.proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+    def wait_chain(self, entry, deadline):
+        """Wait until no prompt generation is in flight; steered prompts extend the chain."""
+        while True:
+            with self.lock:
+                if self.in_flight == 0:
+                    return True
+                if self.broken:
+                    return False
+                generation = self.generation
+            if entry.get("cancelled"):
+                since = entry.get("cancel_at", time.monotonic())
+                if time.monotonic() - since > 4:
+                    self.kill()
+                    with self.lock:
+                        self.broken = True
+                    return False
+            extension = entry.get("pause_extension", 0)
+            if time.monotonic() > deadline + extension and not entry.get("cancelled"):
+                return False
+            with self.lock:
+                self.cond.wait(0.4)
+            if generation != self.generation:
+                continue
+
+    def text(self):
+        with self.lock:
+            return self.buffer.strip()
 
 
 class Runtime:
-    def __init__(self, state):
+    def __init__(self, state, ledger_path=None):
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.state = state
         self.wake = threading.Event()
+        self.side_wake = threading.Event()
         self.stopped = threading.Event()
+        self.ledger_path = Path(ledger_path) if ledger_path else state / "ledger.sqlite"
         with closing(self.db()) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS turn(id INTEGER PRIMARY KEY, session TEXT NOT NULL,
                 message TEXT NOT NULL, context TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,
@@ -147,17 +347,46 @@ class Runtime:
                 turn_id INTEGER NOT NULL REFERENCES turn(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL, suffix TEXT NOT NULL, body BLOB NOT NULL,
                 PRIMARY KEY(turn_id,position))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_session(
+                session TEXT NOT NULL, role TEXT NOT NULL, native_id TEXT, primed INTEGER NOT NULL DEFAULT 0,
+                invalidated INTEGER NOT NULL DEFAULT 0, forget_version INTEGER, updated INTEGER NOT NULL,
+                PRIMARY KEY(session,role))""")
+            if "forget_version" not in {r[1] for r in db.execute("PRAGMA table_info(native_session)")}:
+                db.execute("ALTER TABLE native_session ADD COLUMN forget_version INTEGER")
+            db.execute("""CREATE TABLE IF NOT EXISTS session_note(
+                id INTEGER PRIMARY KEY, session TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL)""")
             db.execute("""UPDATE turn SET state='done',answer='服务在执行中重启，结果待核对。'
                 WHERE state='working'""")
+            db.execute("UPDATE turn SET state='queued' WHERE state='classifying'")
+        with closing(self.ledger()) as ledger:
+            session_ledger.init(ledger)
+            session_ledger.recover_interrupted(ledger, int(time.time()))
+            for row in ledger.execute("SELECT id FROM task WHERE state IN ('active','stopping')").fetchall():
+                session_ledger.close_task(ledger, row["id"], "stopped", int(time.time()))
+                session_ledger.add_step(ledger, row["id"], "recovery", "服务重启中断了这次执行；结果待核对。", int(time.time()))
         self.control_lock = threading.Lock()
         self.current = {}
-        self.worker = threading.Thread(target=self.work, daemon=True)
+        self.sessions = {}
+        self.sessions_lock = threading.Lock()
+        self.worker = threading.Thread(target=self.work, daemon=True, name="pa-runtime-executor")
         self.worker.start()
+        self.side_worker = threading.Thread(target=self.side_work, daemon=True, name="pa-runtime-sidecar")
+        self.side_worker.start()
 
     def close(self):
         self.stopped.set()
         self.wake.set()
+        self.side_wake.set()
         self.worker.join(timeout=3)
+        self.side_worker.join(timeout=3)
+        with self.sessions_lock:
+            sessions = list(self.sessions.values())
+            self.sessions.clear()
+        for native in sessions:
+            try:
+                native.shutdown()
+            except Exception:
+                pass
 
     def db(self):
         db = sqlite3.connect(self.state / "turns.sqlite", timeout=5)
@@ -166,8 +395,45 @@ class Runtime:
         db.row_factory = sqlite3.Row
         return db
 
+    def ledger(self):
+        db = session_ledger.connect(self.ledger_path)
+        return db
+
+    def workspace(self, session):
+        workspace = self.state / "workspaces" / session
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return workspace
+
+    # ---- native session rows --------------------------------------------
+
+    def native_row(self, session, role):
+        with closing(self.db()) as db:
+            return db.execute("SELECT * FROM native_session WHERE session=? AND role=?",
+                              (session, role)).fetchone()
+
+    def save_native(self, session, role, native_id, *, primed=False, invalidated=False):
+        with closing(self.db()) as db, db:
+            db.execute("""INSERT INTO native_session(session,role,native_id,primed,invalidated,updated)
+                VALUES(?,?,?,?,?,?)
+                ON CONFLICT(session,role) DO UPDATE SET native_id=excluded.native_id,
+                primed=excluded.primed,invalidated=excluded.invalidated,updated=excluded.updated""",
+                       (session, role, native_id, int(primed), int(invalidated), int(time.time())))
+
+    def native(self, session, role):
+        key = (session, role)
+        with self.sessions_lock:
+            native = self.sessions.get(key)
+            if native is None:
+                native = NativeSession(self, session, role)
+                self.sessions[key] = native
+            return native
+
+    # ---- submission and polling -----------------------------------------
+
     def reset_history(self, session):
-        """Start future prompts after a durable reset marker without deleting files."""
+        """Forgetting invalidates the native session; the workspace stays."""
+        self.native(session, "exec").invalidate()
+        self.native(session, "side").invalidate()
         with closing(self.db()) as db, db:
             db.execute("INSERT INTO turn(session,message,context,state,created) VALUES(?,'','','reset',?)",
                        (session, int(time.time())))
@@ -180,7 +446,7 @@ class Runtime:
             raise ValueError("invalid message id")
         with closing(self.db()) as db, db:
             if message_id is not None:
-                existing = db.execute("""SELECT id,message,state FROM turn WHERE session=? AND message_id=?""",
+                existing = db.execute("SELECT id,message,state FROM turn WHERE session=? AND message_id=?",
                                       (session, message_id)).fetchone()
                 if existing:
                     if existing["message"] != message:
@@ -191,8 +457,12 @@ class Runtime:
             else:
                 ident = None
             if ident is None:
-                cursor = db.execute("""INSERT OR IGNORE INTO turn(session,message,context,state,created,message_id)
-                    VALUES(?,?,?,'queued',?,?)""", (session, message, context, int(time.time()), message_id))
+                with self.control_lock:
+                    busy = session in self.current
+                state = "classifying" if busy else "queued"
+                cursor = db.execute("INSERT OR IGNORE INTO turn(session,message,context,state,created,message_id)"
+                                    " VALUES(?,?,?,?,?,?)",
+                                    (session, message, context, state, int(time.time()), message_id))
                 if cursor.rowcount:
                     ident = cursor.lastrowid
                     db.executemany("INSERT INTO turn_image VALUES(?,?,?,?)",
@@ -204,6 +474,7 @@ class Runtime:
                         raise sqlite3.Error("turn insert lost")
                     ident = existing["id"]
         self.wake.set()
+        self.side_wake.set()
         return self.wait_for_turn(session, ident, 90 if decoded else INITIAL_WAIT)
 
     def wait_for_turn(self, session, ident, seconds=20):
@@ -221,6 +492,8 @@ class Runtime:
                     return {"pending_turn": ident}
                 time.sleep(min(remaining, 0.25))
 
+    # ---- executor --------------------------------------------------------
+
     def work(self):
         last_cleanup = float("-inf")
         while not self.stopped.is_set():
@@ -228,6 +501,7 @@ class Runtime:
                 if time.monotonic() - last_cleanup > 60:
                     db.execute("""DELETE FROM turn_image WHERE turn_id IN
                         (SELECT id FROM turn WHERE state='done' AND created<?)""", (int(time.time()) - 1800,))
+                    db.execute("DELETE FROM session_note WHERE created<?", (int(time.time()) - 3 * 86400,))
                     last_cleanup = time.monotonic()
                 row = db.execute("SELECT * FROM turn WHERE state='queued' ORDER BY id LIMIT 1").fetchone()
                 if row:
@@ -237,63 +511,120 @@ class Runtime:
                 self.wake.clear()
                 continue
             try:
-                answer = self.answer(row)
-            except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as exc:
+                answer = self.execute_turn(row)
+            except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError, AcpError, RuntimeError) as exc:
                 print("agent invocation failed:", type(exc).__name__, flush=True)
                 answer = "这轮助理调用未完成，已有操作结果需要核对。"
-            with closing(self.db()) as db, db:
+            self.finish_turn(row, answer)
+
+    def finish_turn(self, row, answer, *, state="done"):
+        with closing(self.db()) as db, db:
+            if state == "done":
                 db.execute("UPDATE turn SET state='done',answer=? WHERE id=?", (answer, row["id"]))
                 db.execute("""DELETE FROM turn WHERE session=? AND state='done' AND id NOT IN
                     (SELECT id FROM turn WHERE session=? AND state='done' ORDER BY id DESC LIMIT 12)""",
                     (row["session"], row["session"]))
 
-    def control(self, session, action):
-        if action not in ("pause", "resume", "cancel"):
-            raise ValueError("invalid assistant control action")
-        with self.control_lock:
-            entry = self.current.get(session)
-            process = entry.get("process") if entry else None
-        if not entry or process is None or process.poll() is not None:
-            return "当前没有可控制的助手轮次；排队消息会在上一轮结束后按顺序处理。"
-        try:
-            if action == "pause":
-                os.killpg(process.pid, signal.SIGSTOP)
-                with self.control_lock:
-                    if not entry.get("paused"):
-                        entry["paused"] = True
-                        entry["paused_since"] = time.monotonic()
-                return "已暂停当前助手轮次。进程停在工作区当前状态；发“继续助手”恢复。"
-            if action == "resume":
-                os.killpg(process.pid, signal.SIGCONT)
-                with self.control_lock:
-                    if entry.get("paused"):
-                        entry["pause_extension"] = entry.get("pause_extension", 0) + time.monotonic() - entry.get("paused_since", time.monotonic())
-                        entry["paused"] = False
-                return "已继续当前助手轮次；最终答复以实际返回为准。"
-            with self.control_lock:
-                entry["cancelled"] = True
-            if entry.get("paused"):
-                os.killpg(process.pid, signal.SIGCONT)
-            os.killpg(process.pid, signal.SIGKILL)
-            return "已停止当前助手轮次。已有副作用需要核对，不会自动重试。"
-        except ProcessLookupError:
-            return "这轮刚好已经结束；请直接询问结果。"
-
-
-    def answer(self, row):
+    def execute_turn(self, row):
         session = row["session"]
-        workspace = self.state / "workspaces" / session
-        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        workspace = self.workspace(session)
+        context = row["context"]
+        try:
+            ctx = json.loads(context or "{}")
+        except ValueError:
+            ctx = {}
+        memory = ctx.get("memory") if isinstance(ctx, dict) else None
+        forget_version = memory.get("forget_version") if isinstance(memory, dict) else None
+        native = self.native(session, "exec")
+        if forget_version is not None:
+            stored = self.native_row(session, "exec")
+            if stored and stored["native_id"] and not stored["invalidated"] \
+                    and stored["forget_version"] is not None \
+                    and int(forget_version) != int(stored["forget_version"] or 0):
+                native.invalidate()
+        native.ensure()
+        if forget_version is not None:
+            self.mark_forget_version(session, "exec", forget_version)
+        now = int(time.time())
+        with closing(self.ledger()) as ledger:
+            task_id = session_ledger.open_task(
+                ledger, session=session, origin_turn=row["id"],
+                summary=(row["message"] or "[图片消息]")[:300], now=now)
+        entry = {"cancelled": False, "paused": False, "pause_extension": 0, "task_id": task_id,
+                 "native": native, "process": None}
+        with self.control_lock:
+            self.current[session] = entry
+
+        def step_sink(kind, detail):
+            try:
+                with closing(self.ledger()) as ledger:
+                    session_ledger.add_step(ledger, task_id, kind, detail, int(time.time()))
+            except (sqlite3.Error, OSError):
+                pass
+
+        native.steps_sink = step_sink
+        finish_state = {"stop": None, "error": None}
+
+        def on_finish(generation, stop, error):
+            finish_state["stop"] = stop
+            finish_state["error"] = error
+
+        native.on_prompt_finish = on_finish
+        try:
+            blocks = self.build_blocks(row, ctx, workspace, native, task_id)
+            native.prompt_async(blocks)
+            deadline = time.monotonic() + TURN_LIMIT
+            drained = native.wait_chain(entry, deadline)
+            text = native.text()
+            stop = finish_state["stop"]
+            if entry.get("cancelled"):
+                with closing(self.ledger()) as ledger:
+                    session_ledger.close_task(ledger, task_id, "stopped", int(time.time()))
+                return "这轮已按本人要求停止。工作区可能已有部分改动；先核对，再明确继续或重做。"
+            if not drained:
+                with closing(self.ledger()) as ledger:
+                    session_ledger.close_task(ledger, task_id, "stopped", int(time.time()))
+                if finish_state["error"]:
+                    return "这轮和主脑的连接中断了；已有的改动和结果需要先核对，再说继续。"
+                return "这轮执行已超时。文件可能已有改动，接着做之前应先核对。"
+            with closing(self.ledger()) as ledger:
+                session_ledger.close_task(ledger, task_id, "done", int(time.time()))
+            if stop == "cancelled":
+                return "这轮已中断。工作区可能已有部分改动；先核对，再明确继续或重做。"
+            return text[:12000] or "这轮没有返回可确认的结果。"
+        finally:
+            native.steps_sink = None
+            native.on_prompt_finish = None
+            with self.control_lock:
+                self.current.pop(session, None)
+
+    def mark_forget_version(self, session, role, forget_version):
+        with closing(self.db()) as db, db:
+            db.execute("UPDATE native_session SET forget_version=? WHERE session=? AND role=?",
+                       (int(forget_version), session, role))
+
+    def build_blocks(self, row, ctx, workspace, native, task_id):
+        session = row["session"]
+        primed = native.primed
+        parts = []
+        if not primed:
+            policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")
+            parts.append(policy)
+            parts.append("以上是常驻工作约定，整个会话持续生效，无需每次重复确认。")
+        parts.append("本轮观测与已有出处：\n" + row["context"])
         with closing(self.db()) as db:
-            history = db.execute("""SELECT message,answer FROM turn WHERE session=? AND state='done' AND id<?
-                AND id>COALESCE((SELECT MAX(id) FROM turn WHERE session=? AND state='reset' AND id<?),0)
-                ORDER BY id DESC LIMIT 6""", (session, row["id"], session, row["id"])).fetchall()
-            images = db.execute("""SELECT turn_id,suffix,body FROM turn_image WHERE turn_id=(
-                SELECT MAX(t.id) FROM turn t JOIN turn_image i ON i.turn_id=t.id
-                WHERE t.session=? AND t.id<=? AND (t.id=? OR t.created>=?)
-                AND t.id>COALESCE((SELECT MAX(id) FROM turn WHERE session=? AND state='reset' AND id<?),0))
-                ORDER BY position""", (session, row["id"], row["id"], int(time.time())-1800, session, row["id"])).fetchall()
-        policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")
+            notes = db.execute("SELECT note FROM session_note WHERE session=? ORDER BY id DESC LIMIT 6",
+                               (session,)).fetchall()
+        if notes:
+            parts.append("任务执行期间你单独回复过的内容：\n" + "\n".join("· " + n["note"] for n in reversed(notes)))
+        briefing = ""
+        try:
+            with closing(self.ledger()) as ledger:
+                briefing = session_ledger.unfinished_briefing(ledger, session, int(time.time()))
+        except (sqlite3.Error, OSError):
+            briefing = ""
+        if briefing:
+            parts.append("未完成任务账本（继续前先核对文件、步骤与回执，已确认的步骤不要重做）：\n" + briefing)
         workspace_index = []
         for base, dirs, files in os.walk(workspace):
             depth = len(Path(base).relative_to(workspace).parts)
@@ -303,28 +634,249 @@ class Runtime:
             dirs[:] = sorted(d for d in dirs if not d.startswith(".git"))[:12]
             for name in sorted(files)[:20]:
                 try:
-                    item = (Path(base) / name)
+                    item = Path(base) / name
                     workspace_index.append({"path": str(item.relative_to(workspace)), "bytes": item.stat().st_size,
                                             "mtime": int(item.stat().st_mtime)})
                 except OSError:
                     pass
             if len(workspace_index) >= 80:
                 break
-        prompt = policy + "\n\n项目观测与已有出处：\n" + row["context"] + "\n工作区索引：\n"
-        prompt += json.dumps(workspace_index, ensure_ascii=False) + "\n最近对话：\n"
-        prompt += json.dumps([dict(h) for h in reversed(history)], ensure_ascii=False)
-        prompt += "\n本人当前消息：\n" + row["message"]
-        control = {"process": None, "paused": False, "pause_extension": 0, "cancelled": False}
+        parts.append("工作区索引：\n" + json.dumps(workspace_index, ensure_ascii=False))
+        parts.append(f"当前任务编号 {task_id}，修订 1。产物登记和文件交付前必须核对修订。")
+        parts.append("本人当前消息：\n" + (row["message"] or ""))
+        text = "\n\n".join(parts)
+        blocks = []
+        with closing(self.db()) as db:
+            images = db.execute("SELECT suffix,body FROM turn_image WHERE turn_id=? ORDER BY position",
+                                (row["id"],)).fetchall()
+        if images:
+            hint = "这些是本人随当前 QQ 消息发送的图片。请先实际查看图片内容，再按消息要求处理。"
+            blocks = [{"type": "image", "data": base64.b64encode(image["body"]).decode("ascii"),
+                       "mimeType": MIME.get(image["suffix"], "image/png")} for image in images]
+            text = hint + "\n\n" + text
+        blocks.append({"type": "text", "text": text})
+        if not primed:
+            native.primed = True
+            self.save_native(session, "exec", native.native_id, primed=True)
+        return blocks
+
+    # ---- sidecar: classification and independent answers ------------------
+
+    def side_work(self):
+        while not self.stopped.is_set():
+            with closing(self.db()) as db, db:
+                row = db.execute("SELECT * FROM turn WHERE state='classifying' ORDER BY id LIMIT 1").fetchone()
+                if row:
+                    db.execute("UPDATE turn SET state='classifying-hold' WHERE id=?", (row["id"],))
+            if not row:
+                self.side_wake.wait(1.5)
+                self.side_wake.clear()
+                continue
+            try:
+                self.classify(row)
+            except (OSError, ValueError, sqlite3.Error, AcpError) as exc:
+                print("classification failed:", type(exc).__name__, flush=True)
+                self.requeue(row)
+
+    def requeue(self, row):
+        with closing(self.db()) as db, db:
+            db.execute("UPDATE turn SET state='queued' WHERE id=? AND state IN ('classifying','classifying-hold')",
+                       (row["id"],))
+        self.wake.set()
+
+    def classify(self, row):
+        session = row["session"]
         with self.control_lock:
-            self.current[session] = control
+            entry = self.current.get(session)
+        task_id = entry.get("task_id") if entry else None
+        active = None
+        if task_id:
+            try:
+                with closing(self.ledger()) as ledger:
+                    active = session_ledger.task_summary(ledger, task_id)
+            except (sqlite3.Error, OSError):
+                active = None
+        if active is None or active["task"]["state"] not in ("active", "stopping"):
+            self.requeue(row)
+            return
+        original = active["task"]["summary"]
+        steps = "; ".join(s["detail"][:80] for s in active["steps"][-5:])
+        instruction = (
+            "本人在 QQ 上正等待一个执行中的任务。请判断刚到的这条新消息的性质，只输出一个 JSON 对象，不要输出其他文字，"
+            "不要使用任何工具，不要读写文件。可选 kind：\n"
+            '- "supplement"：对当前任务的补充或修改（如"右下角也去掉"）\n'
+            '- "question"：与当前任务无关、可以直接回答的独立问题；此时用 answer 字段结合所给上下文直接给出简短中文回答\n'
+            '- "new_task"：与当前任务无关的新的办事要求，需要之后单独执行\n'
+            '- "unclear"：指代不清；用 answer 字段给出一句自然的追问\n'
+            f"当前任务原文：{original}\n最近已确认步骤：{steps or '（尚无）'}\n"
+            f"本轮观测上下文：{row['context'][:1500]}\n新消息：{row['message']}\n"
+            '输出形如 {"kind":"supplement"} 或 {"kind":"question","answer":"…"} 的一个 JSON 对象。')
+        native = self.native(session, "side")
+        native.ensure()
+        entry = {"cancelled": False, "paused": False, "pause_extension": 0}
+        native.prompt_async([{"type": "text", "text": instruction}])
+        drained = native.wait_chain(entry, time.monotonic() + 240)
+        raw = native.text()
+        decision = parse_decision(raw)
+        now = int(time.time())
+        if not drained or decision is None:
+            self.requeue(row)
+            return
+        kind = decision.get("kind")
+        if kind == "supplement":
+            with closing(self.ledger()) as ledger:
+                revision = session_ledger.bump_revision(ledger, task_id, row["message"][:600], now)
+            if revision is None:
+                self.requeue(row)
+                return
+            exec_native = self.native(session, "exec")
+            try:
+                exec_native.steer(
+                    f"本人对当前任务补充了要求（任务 {task_id} 现在是修订 {revision}）：{row['message']}\n"
+                    "请结合已完成的工作核对哪些仍然有效，按新要求继续；产物登记与交付必须使用最新修订号。")
+            except (AcpError, OSError):
+                pass
+            note = decision.get("answer") or f"已把这条补充并入正在做的事（第 {revision} 版），完成后一并告诉你。"
+            self.finish_classified(row, note[:1500], session,
+                                   f"补充「{row['message'][:80]}」已并入任务（修订 {revision}）")
+            return
+        if kind == "question":
+            answer = str(decision.get("answer") or "").strip()
+            if not answer:
+                self.requeue(row)
+                return
+            self.finish_classified(row, answer[:3500], session,
+                                   f"本人问「{row['message'][:60]}」，已单独回答：{answer[:200]}")
+            return
+        if kind == "unclear":
+            answer = str(decision.get("answer") or "").strip() or \
+                "这句我没能分清是对正在做的事的补充，还是另外的事；能换种说法或指明对象吗？"
+            self.finish_classified(row, answer[:1500], session, None)
+            return
+        self.requeue(row)
+
+    def finish_classified(self, row, answer, session, note):
+        with closing(self.db()) as db, db:
+            db.execute("UPDATE turn SET state='done',answer=? WHERE id=?", (answer, row["id"]))
+            if note:
+                db.execute("INSERT INTO session_note(session,note,created) VALUES(?,?,?)",
+                           (session, note[:400], int(time.time())))
+
+    # ---- control ---------------------------------------------------------
+
+    def control(self, session, action):
+        if action not in ("pause", "resume", "cancel"):
+            raise ValueError("invalid assistant control action")
+        with self.control_lock:
+            entry = self.current.get(session)
+        now = int(time.time())
+        if action == "cancel":
+            with closing(self.ledger()) as ledger:
+                task = session_ledger.active_task(ledger, session)
+                if task is not None:
+                    session_ledger.close_task(ledger, task["id"], "stopping", now)
+                    session_ledger.cancel_task_deliveries(ledger, task["id"], now)
+        if not entry:
+            if action == "cancel":
+                return "当前没有正在执行的助手轮次；已进入外部系统的动作会按账本核对，不会自动重做。"
+            return "当前没有可控制的助手轮次；排队消息会在上一轮结束后按顺序处理。"
+        native = entry.get("native")
+        process = native.client.proc if native and native.client else None
+        if process is None and action != "cancel":
+            return "当前没有可控制的助手轮次；排队消息会在上一轮结束后按顺序处理。"
         try:
-            if images:
-                return invoke(workspace, session, prompt, [(i["suffix"], i["body"]) for i in images],
-                              previous=images[0]["turn_id"] != row["id"], control=control)
-            return invoke(workspace, session, prompt, control=control)
-        finally:
+            if action == "pause":
+                if process is not None and process.poll() is None:
+                    os.killpg(process.pid, signal.SIGSTOP)
+                with self.control_lock:
+                    if not entry.get("paused"):
+                        entry["paused"] = True
+                        entry["paused_since"] = time.monotonic()
+                return "已暂停当前助手轮次。进程停在工作区当前状态；发“继续助手”恢复。"
+            if action == "resume":
+                if process is not None and process.poll() is None:
+                    os.killpg(process.pid, signal.SIGCONT)
+                with self.control_lock:
+                    if entry.get("paused"):
+                        entry["pause_extension"] = entry.get("pause_extension", 0) + \
+                            time.monotonic() - entry.get("paused_since", time.monotonic())
+                        entry["paused"] = False
+                return "已继续当前助手轮次；最终答复以实际返回为准。"
             with self.control_lock:
-                self.current.pop(session, None)
+                entry["cancelled"] = True
+                entry["cancel_at"] = time.monotonic()
+            if entry.get("paused") and process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGCONT)
+            sent = native.cancel() if native else False
+            if not sent:
+                native.kill() if native else None
+            return "已停止当前助手轮次。已有副作用需要核对，不会自动重试。"
+        except ProcessLookupError:
+            return "这轮刚好已经结束；请直接询问结果。"
+
+    # ---- delivery and task status ops -------------------------------------
+
+    def deliver_file(self, session, spec):
+        if not isinstance(spec, dict):
+            raise ValueError("invalid delivery spec")
+        relpath = spec.get("path")
+        workspace = self.workspace(session)
+        if not isinstance(relpath, str) or not relpath or relpath.startswith("/") or ".." in relpath.split("/"):
+            return {"status": "rejected", "error": "path must stay inside the workspace"}
+        target = workspace / relpath
+        try:
+            target.resolve().relative_to(workspace.resolve())
+        except ValueError:
+            return {"status": "rejected", "error": "path must stay inside the workspace"}
+        if target.is_symlink() or not target.is_file():
+            return {"status": "not_found", "error": "工作区里没有这个文件"}
+        body = target.read_bytes()
+        if not 0 < len(body) <= session_ledger.MAX_FILE:
+            return {"status": "too_large", "error": "文件超过直传上限"}
+        with self.control_lock:
+            entry = self.current.get(session)
+        with closing(self.ledger()) as ledger:
+            task = session_ledger.active_task(ledger, session)
+            if task is None:
+                return {"status": "task_not_active", "error": "当前没有进行中的任务"}
+            revision = task["revision"]
+            expected = spec.get("expected_revision")
+            if type(expected) is int and expected != revision:
+                return {"status": "revision_mismatch", "current_revision": revision}
+            filename = spec.get("filename") if isinstance(spec.get("filename"), str) else target.name
+            result = session_ledger.register_delivery(
+                ledger, delivery_id=uuid4().hex, task_id=task["id"], revision=revision,
+                filename=filename, body=body, target="owner", now=int(time.time()))
+            result["task_id"] = task["id"]
+            result["current_revision"] = revision
+            return result
+
+    def task_status(self, session):
+        with closing(self.ledger()) as ledger:
+            task = session_ledger.active_task(ledger, session)
+            if task is None:
+                recent = ledger.execute(
+                    "SELECT id FROM task WHERE session=? ORDER BY id DESC LIMIT 1", (session,)).fetchone()
+                if recent is None:
+                    return {"active": False}
+                return {"active": False, "last": session_ledger.task_summary(ledger, recent["id"])}
+            return {"active": True, **session_ledger.task_summary(ledger, task["id"])}
+
+
+def parse_decision(raw):
+    if not raw:
+        return None
+    text = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    match = re.search(r"\{[^{}]*\}", text, re.S)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(0))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("kind") not in CLASSIFY_KINDS:
+        return None
+    return data
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -332,7 +884,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.request.settimeout(5)
         data = json.loads(self.rfile.readline(qq_images.WIRE_LIMIT))
         session = data["session"]
-        if not isinstance(session, str) or not re.fullmatch("[0-9a-f]{64}", session):
+        if not valid_session(session):
             return
         if set(data) == {"session", "pending_turn"} and type(data["pending_turn"]) is int:
             reply = self.server.runtime.wait_for_turn(session, data["pending_turn"])
@@ -343,6 +895,13 @@ class Handler(socketserver.StreamRequestHandler):
                 return
         elif set(data) == {"session", "reset_history"} and data["reset_history"] is True:
             reply = self.server.runtime.reset_history(session)
+        elif set(data) == {"session", "deliver_file"}:
+            try:
+                reply = self.server.runtime.deliver_file(session, data["deliver_file"])
+            except ValueError as exc:
+                reply = {"status": "rejected", "error": str(exc)}
+        elif set(data) == {"session", "task_status"} and data["task_status"] is True:
+            reply = self.server.runtime.task_status(session)
         else:
             text = data.get("text")
             if not isinstance(text, str) or len(text.encode()) > 6000 or (not text and not data.get("images")):
@@ -355,13 +914,14 @@ class Handler(socketserver.StreamRequestHandler):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--ledger", type=Path, default=None)
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error("run under the agent service account")
     Path(SOCKET).unlink(missing_ok=True)
     with socketserver.ThreadingUnixStreamServer(SOCKET, Handler) as server:
         os.chmod(SOCKET, 0o660)
-        server.runtime = Runtime(args.state)
+        server.runtime = Runtime(args.state, args.ledger)
         server.serve_forever()
 
 
