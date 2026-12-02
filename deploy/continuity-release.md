@@ -21,13 +21,13 @@ sudo -n sh deploy/enable-owner-agent.sh <SHA>
 
 ```sh
 sudo -n install -d -o pa-qq -g pa-qq -m 2770 /var/lib/pa-qq-delivery
-sudo -n install -m 0644 deploy/systemd/pa-qq-delivery.service /etc/systemd/system/
+sed "s|@RELEASE@|/opt/pa-owner-agent/$revision|g" deploy/systemd/pa-qq-delivery.service > pa-qq-delivery.service
+sudo -n install -m 0644 pa-qq-delivery.service /etc/systemd/system/
 sudo -n systemctl daemon-reload
 sudo -n systemctl enable --now pa-qq-delivery.service
 ```
 
-前提：pa-qq-delivery.service 的 `Environment=PYTHONPATH` 指向当前发布树；qqbot_agent_sdk
-与凭据 `config` 已在 pa-qq 现有服务中可用（与 qq_digest 相同来源）。
+先将 `revision` 设置为本次完整提交号。投递单元从该版 owner-agent 目录加载代码，沿用正式 QQ 服务的 Python 环境及凭据。发布前保存旧单元和 QQ 入口；回退时从旧提交归档恢复旧服务配置及入口，保留投递账本以便核对。
 验证：`journalctl -u pa-qq-delivery -n 20`；登记一笔测试交付后观察 ledger 状态推进。
 回滚：`sudo -n systemctl disable --now pa-qq-delivery.service`（ledger 中的行保留，不会重发）。
 

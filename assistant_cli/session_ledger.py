@@ -220,7 +220,7 @@ def claim_deliveries(db, now, *, limit=2):
     with atomic(db):
         rows = db.execute(
             "SELECT d.* FROM delivery d JOIN task t ON t.id=d.task_id "
-            "WHERE d.state='registered' AND t.revision=d.revision AND t.state='active' "
+            "WHERE d.state='registered' AND t.revision=d.revision AND t.state IN ('active','done') "
             "ORDER BY d.created LIMIT ?", (limit,)).fetchall()
         for row in rows:
             moved = db.execute("UPDATE delivery SET state='claimed',updated=? WHERE id=? AND state='registered'",
@@ -238,7 +238,7 @@ def resumable_deliveries(db, now, *, limit=2):
     with atomic(db):
         rows = db.execute(
             "SELECT d.* FROM delivery d JOIN task t ON t.id=d.task_id "
-            "WHERE d.state IN ('claimed','uploading','uploaded') AND t.revision=d.revision AND t.state='active' "
+            "WHERE d.state IN ('claimed','uploading','uploaded') AND t.revision=d.revision AND t.state IN ('active','done') "
             "ORDER BY d.updated LIMIT ?", (limit,)).fetchall()
         for row in rows:
             if row["state"] in ("claimed", "uploading"):
@@ -271,7 +271,7 @@ def begin_send(db, delivery_id, now):
         return db.execute(
             "UPDATE delivery SET state='sending',updated=? WHERE id=? AND state='uploaded' "
             "AND EXISTS(SELECT 1 FROM task WHERE task.id=delivery.task_id "
-            "AND task.revision=delivery.revision AND task.state='active')",
+            "AND task.revision=delivery.revision AND task.state IN ('active','done'))",
             (now, delivery_id)).rowcount == 1
 
 

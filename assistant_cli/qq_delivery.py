@@ -50,7 +50,7 @@ async def platform_phase(row, cfg, owner, phase, file_ref=None):
                 file_data=base64.b64encode(row["body"]).decode("ascii"),
                 file_name=row["filename"])
             reply = await asyncio.wait_for(client.upload_c2c_file(owner, media), timeout=60)
-            ref = (reply or {}).get("file_info") or (reply or {}).get("file_uuid")
+            ref = (reply or {}).get("file_info")
             if not isinstance(ref, str) or not ref:
                 raise RuntimeError("no_file_info")
             return ref

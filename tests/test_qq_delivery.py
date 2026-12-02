@@ -25,6 +25,17 @@ def register(db, task, revision, filename="crop.png", body=b"\x89PNG\r\n\x1a\n" 
 
 
 class DeliveryTransportTests(unittest.TestCase):
+    def test_pending_delivery_after_turn_finishes(self):
+        for state, expected in (("done", 1), ("stopped", 0)):
+            with self.subTest(state=state):
+                db = fresh_db()
+                task = seeded(db)
+                register(db, task, 1)
+                session_ledger.close_task(db, task, state, 1001)
+                self.assertEqual(qq_delivery.run_once(db, 1002, lambda *_: "receipt")["sent"], expected)
+                self.assertEqual(qq_delivery.run_once(db, 1003, lambda *_: "receipt")["sent"], 0)
+                db.close()
+
     def test_successful_upload_and_send_records_receipt(self):
         db = fresh_db()
         task = seeded(db)

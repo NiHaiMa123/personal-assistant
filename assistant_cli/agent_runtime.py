@@ -594,7 +594,8 @@ class Runtime:
                     return "这轮和主脑的连接中断了；已有的改动和结果需要先核对，再说继续。"
                 return "这轮执行已超时。文件可能已有改动，接着做之前应先核对。"
             with closing(self.ledger()) as ledger:
-                session_ledger.close_task(ledger, task_id, "done", int(time.time()))
+                state = "stopped" if stop == "cancelled" or finish_state["error"] else "done"
+                session_ledger.close_task(ledger, task_id, state, int(time.time()))
             if stop == "cancelled":
                 return "这轮已中断。工作区可能已有部分改动；先核对，再明确继续或重做。"
             return text[:12000] or "这轮没有返回可确认的结果。"

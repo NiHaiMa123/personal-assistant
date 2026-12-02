@@ -7,10 +7,10 @@ Wants=network-online.target
 Type=simple
 User=pa-qq
 Group=pa-qq
-Environment=PYTHONPATH=/opt/personal-assistant/current
+WorkingDirectory=@RELEASE@
 Environment=PA_QQ_STATE=/var/lib/pa-qq
-LoadCredential=config:/etc/personal-assistant/config
-ExecStart=/usr/bin/python3 -B -m assistant_cli.qq_delivery --ledger /var/lib/pa-qq-delivery/ledger.sqlite
+LoadCredential=config:/etc/pa-qq/credentials.json
+ExecStart=/opt/personal-assistant/qq-venv/bin/python -B -m assistant_cli.qq_delivery --ledger /var/lib/pa-qq-delivery/ledger.sqlite
 Restart=on-failure
 RestartSec=4
 NoNewPrivileges=yes

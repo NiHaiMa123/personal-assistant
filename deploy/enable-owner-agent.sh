@@ -60,6 +60,10 @@ except Exception:
 PY
 )
 [ "$busy" = 0 ]
+fixed=$(systemctl show pa-owner-agent.service -p DynamicUser --value)
+if [ "$fixed" = no ] && [ -d "$state" ] && [ ! -L "$state" ] && getent passwd pa-owner-agent >/dev/null; then
+    migration='existing fixed account'
+else
 sudo -n systemctl stop pa-owner-agent.service
 changed=yes
 # Wait for systemd to release the dynamic identity before creating the fixed account.
@@ -92,6 +96,12 @@ case "$real" in
 esac
 sudo -n install -d -o pa-owner-agent -g pa-owner-agent -m 0700 "$state"
 sudo -n chown -R pa-owner-agent:pa-owner-agent "$state"
+fi
+sudo -n install -d -o pa-qq -g pa-qq -m 2770 /var/lib/pa-qq-delivery
+ledger=/var/lib/pa-qq-delivery/ledger.sqlite
+if ! sudo -n test -e "$ledger"; then
+    sudo -n -u pa-qq sh -c 'umask 0007; set -C; : > "$1"' sh "$ledger"
+fi
 binary=$(sudo -n -u pa-brain readlink -f /var/lib/pa-brain/.local/bin/devin)
 case "$binary" in /var/lib/pa-brain/.local/share/devin/cli/_versions/*/bin/devin) ;; *) exit 2 ;; esac
 vendor=${binary%/bin/devin}
