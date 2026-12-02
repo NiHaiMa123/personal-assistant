@@ -19,15 +19,16 @@ def main():
         workspace = harness.workspace(session)
         # The task writes v1.txt first, then slowly expands it, so the
         # supplement can be injected at a deterministic point: when v1 exists.
-        instruction = ("做两步：第一步写文件 v1.txt，内容就一行 alpha。第二步写文件 v2.txt，"
-                       "内容是 v1 的基础上加一行 beta，写完 v2 前不要答复。现在开始。")
+        instruction = ("做三步，严格按顺序：第一步写文件 v1.txt，内容就一行 alpha；"
+                       "第二步用 shell 执行 sleep 20 等满二十秒，期间不要写任何文件；"
+                       "第三步写文件 v2.txt，内容是 v1 的基础上加一行 beta，写完 v2 前不要答复。现在开始。")
         box = {}
         def go():
             box["answer"] = harness.send(session, instruction, "s2-main", wait=600)
         worker = threading.Thread(target=go, daemon=True)
         worker.start()
         # Deterministic injection point: v1.txt exists, v2.txt does not yet.
-        deadline = time.monotonic() + 240
+        deadline = time.monotonic() + 300
         injected = False
         while time.monotonic() < deadline:
             if (workspace / "v1.txt").is_file() and not (workspace / "v2.txt").is_file():
