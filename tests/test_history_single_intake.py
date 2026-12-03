@@ -137,6 +137,8 @@ class SingleIntakeTests(unittest.TestCase):
         other = self.root/"nonprivate"
         other.mkdir(mode=0o755)
         if sys.platform != "win32":
+            # Honor a restrictive runner umask without weakening the test case.
+            other.chmod(0o755)
             with self.assertRaisesRegex(ValueError, "private directory"):
                 intake(other/"evidence.sqlite", self.topic, self.version, since=800, retention=300,
                        grant_seconds=600, document=record(), now=self.now)

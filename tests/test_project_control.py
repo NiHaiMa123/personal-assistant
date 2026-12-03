@@ -82,7 +82,7 @@ class ProjectControlTests(unittest.TestCase):
         self.assertIn("abc1234", text)
         self.assertNotIn("transcript", text)
 
-    def test_only_slash_stop_uses_the_control_channel(self):
+    def test_exact_controls_are_separate_from_natural_language(self):
         captured = []
         def fake_exchange(endpoint, data, timeout=55):
             captured.append(data)
@@ -90,13 +90,16 @@ class ProjectControlTests(unittest.TestCase):
         with patch.dict(os.environ, {"PA_OWNER_AGENT_SOCKET": "/unused"}):
             chat = Conversation(self.root/"missing-devin", self.root/"public.sqlite")
             with patch("assistant_cli.qq_chat.exchange", fake_exchange):
-                natural = chat.reply(self.session, "暂停助手", message_id="m-natural")
+                natural = chat.reply(self.session, "怎么暂停助手？", message_id="m-natural")
+                paused = chat.reply(self.session, "暂停助手", message_id="m-pause")
                 stopped = chat.reply(self.session, "/stop", message_id="m-stop")
         self.assertEqual(natural, "主脑收到")
         self.assertEqual(stopped, "控制入口答复")
-        self.assertEqual(captured[0]["text"], "暂停助手")
+        self.assertEqual(paused, "控制入口答复")
+        self.assertEqual(captured[0]["text"], "怎么暂停助手？")
         self.assertNotIn("agent_control", captured[0])
-        self.assertEqual(captured[1], {"session": self.session, "agent_control": "cancel"})
+        self.assertEqual(captured[1], {"session": self.session, "agent_control": "pause"})
+        self.assertEqual(captured[2], {"session": self.session, "agent_control": "cancel"})
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,23 @@ def stop_command(text):
     return "cancel" if text.strip() == "/stop" else None
 
 
+def round_control(text):
+    """Exact text-only owner controls; ordinary sentences still reach the assistant."""
+    return {"暂停助手": "pause", "继续助手": "resume", "取消助手": "cancel"}.get(text.strip()) or stop_command(text)
+
+
+def claim_round_control(path, session, message_id, now):
+    """Claim before signaling; a replay must never control a later active round."""
+    with closing(sqlite3.connect(path, timeout=3)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS control_receipt(
+            session TEXT NOT NULL, message_id TEXT NOT NULL, claimed INTEGER NOT NULL,
+            PRIMARY KEY(session,message_id))""")
+        db.execute("DELETE FROM control_receipt WHERE claimed < ?", (now - 7 * 86400,))
+        return db.execute("INSERT OR IGNORE INTO control_receipt VALUES (?,?,?)",
+                          (session, message_id, now)).rowcount == 1
+
+
 def project_context():
     """A bounded local observation; never read the developer transcript into chat."""
     return project_control.status()
@@ -224,13 +241,22 @@ class Conversation:
         return "这项调用未执行。"
 
     def reply(self, session, text, images=None, message_id=None):
-        if stop_command(text):
+        action = round_control(text) if not images else None
+        if action:
             if not self.agent_socket:
                 return "当前没有可控制的常驻助手。"
+            if not message_id:
+                return "这条控制消息没有编号，没有改变当前轮次。"
             try:
-                return exchange(self.agent_socket, {"session": session, "agent_control": "cancel"}, timeout=10)
+                if not claim_round_control(Path(self.public_db).parent / "round-control.sqlite",
+                                           session, message_id, int(time.time())):
+                    return "已收到过这条控制指令，没有再次执行。"
+            except (OSError, sqlite3.Error):
+                return "暂时无法记录控制指令，没有改变当前轮次。"
+            try:
+                return exchange(self.agent_socket, {"session": session, "agent_control": action}, timeout=10)
             except (OSError, ValueError):
-                return "这次没有连上常驻助手控制入口。"
+                return "控制结果暂时无法确认。原指令不会自动重试。"
         if self.agent_socket:
             if len(text.encode()) > 6000:
                 return "这条消息太长，请分开发。"

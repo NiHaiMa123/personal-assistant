@@ -319,9 +319,11 @@ class NativeSession:
                     with self.lock:
                         self.broken = True
                     return False
-            extension = entry.get("pause_extension", 0)
-            if time.monotonic() > deadline + extension and not entry.get("cancelled"):
-                return False
+            # A paused process may intentionally outlive the original deadline.
+            # Resume adds that full pause to the deadline before clearing the flag.
+            if not entry.get("paused") and not entry.get("cancelled"):
+                if time.monotonic() > deadline + entry.get("pause_extension", 0):
+                    return False
             with self.lock:
                 self.cond.wait(0.4)
             if generation != self.generation:
@@ -799,22 +801,22 @@ class Runtime:
         if process is None and action != "cancel":
             return "当前没有可控制的助手轮次；排队消息会在上一轮结束后按顺序处理。"
         try:
-            if action == "pause":
-                if process is not None and process.poll() is None:
-                    os.killpg(process.pid, signal.SIGSTOP)
+            if action in ("pause", "resume"):
                 with self.control_lock:
+                    if self.current.get(session) is not entry or process.poll() is not None:
+                        return "这轮刚好已经结束；请直接询问结果。"
+                    if action == "pause":
+                        if not entry.get("paused"):
+                            os.killpg(process.pid, signal.SIGSTOP)
+                            entry["paused_since"] = time.monotonic()
+                            entry["paused"] = True
+                        return "已暂停当前助手轮次。进程停在工作区当前状态；发“继续助手”恢复。"
                     if not entry.get("paused"):
-                        entry["paused"] = True
-                        entry["paused_since"] = time.monotonic()
-                return "已暂停当前助手轮次。进程停在工作区当前状态；发“继续助手”恢复。"
-            if action == "resume":
-                if process is not None and process.poll() is None:
+                        return "当前轮次未暂停，会继续处理。"
                     os.killpg(process.pid, signal.SIGCONT)
-                with self.control_lock:
-                    if entry.get("paused"):
-                        entry["pause_extension"] = entry.get("pause_extension", 0) + \
-                            time.monotonic() - entry.get("paused_since", time.monotonic())
-                        entry["paused"] = False
+                    entry["pause_extension"] = entry.get("pause_extension", 0) + \
+                        time.monotonic() - entry["paused_since"]
+                    entry["paused"] = False
                 return "已继续当前助手轮次；最终答复以实际返回为准。"
             with self.control_lock:
                 entry["cancelled"] = True
