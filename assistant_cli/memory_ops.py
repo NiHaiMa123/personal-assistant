@@ -228,6 +228,24 @@ def _time_overlap(query,hay):
     return any(term in (hay or "") for term in _time_terms(query))
 
 
+_WEEK_DAYS = re.compile(r"(?:周|星期|礼拜)([一二三四五六日天])")
+_DAY_PARTS = re.compile(r"凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚间")
+_CANONICAL_PARTS = {"清晨":"上午","早上":"上午","傍晚":"晚上","晚间":"晚上"}
+
+
+def _availability_overlap(query, hay):
+    """A weekday preference is not a conflict on another matching half-day."""
+    qdays = {"日" if d == "天" else d for d in _WEEK_DAYS.findall(query)}
+    hdays = {"日" if d == "天" else d for d in _WEEK_DAYS.findall(hay)}
+    if qdays and not qdays.intersection(hdays) and not re.search(r"每天|每日|天天", hay):
+        return False
+    qparts = {_CANONICAL_PARTS.get(x, x) for x in _DAY_PARTS.findall(query)}
+    hparts = {_CANONICAL_PARTS.get(x, x) for x in _DAY_PARTS.findall(hay)}
+    if qparts and hparts and not qparts.intersection(hparts):
+        return False
+    return bool(qdays.intersection(hdays) or qparts.intersection(hparts) or _time_overlap(query,hay))
+
+
 
 _TIME_ASK=re.compile(r"什么时候|啥时候|何时|几时|几点|哪天|周几|何日")
 _LOOKUP=re.compile(r"我的|我(?:的|之前|上次|平时|一般|通常|以前|保存|记下|设定|定的)|你(?:记[得住]|之前记)|(?:查|找|看|翻|按|照)(?:一下)?(?:我|已|之前|保存|记录|记忆)|已保存|存过|记过|保存的|记录的|是多少|是什么|在哪(?:里)?")
@@ -272,10 +290,10 @@ def _retrieval_score(query,row):
     if concept and ((time_question and bool(re.search(_BRIEF_TERMS,compact) and re.search(_BRIEF_TERMS,hay)))
                     or (row["kind"] in ("preference","habit") and (time_question or availability or not procedural))):
         return 60+(10 if _time_overlap(raw,row["key"]+" "+row["value"]) else 0)
-    if time_related and availability:
-        if _time_overlap(raw,row["key"]+" "+row["value"]):
+    if time_related and availability and not re.search(_BRIEF_TERMS,hay):
+        if _availability_overlap(raw,row["key"]+" "+row["value"]):
             return 35
-        if not _time_terms(raw):
+        if not (_time_terms(raw) or _WEEK_DAYS.search(raw) or _DAY_PARTS.search(raw)):
             return 25
     return 0
 
