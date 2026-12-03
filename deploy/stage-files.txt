@@ -205,3 +205,9 @@ assistant_cli/qq_public_subtitles.py
 assistant_cli/brief_offer_addendum.py
 deploy/systemd/pa-offer-review.service
 deploy/systemd/pa-qq-publish.service.d/official-offers.conf
+assistant_cli/gemini_reset_monitor.py
+deploy/gemini_reset_monitor_oneshot.py
+deploy/systemd/pa-gemini-reset-monitor.service
+deploy/systemd/pa-gemini-reset-monitor.timer
+docs/gemini-reset-monitor.md
+tests/test_gemini_reset_monitor.py

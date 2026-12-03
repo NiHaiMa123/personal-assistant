@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch for new public Gemini reset signals
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+Unit=pa-gemini-reset-monitor.service
+
+[Install]
+WantedBy=timers.target

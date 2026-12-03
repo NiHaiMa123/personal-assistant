@@ -1,0 +1,19 @@
+[Unit]
+Description=Watch public Gemini quota reset leads (capture only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=pa-gemini-reset-monitor
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=@RELEASE@
+ExecStart=/usr/bin/python3 -B -m assistant_cli.gemini_reset_monitor --db /var/lib/pa-gemini-reset-monitor/monitor.sqlite run
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# No QQ credentials or sender. Network use in code is limited to public lead and original endpoints.
