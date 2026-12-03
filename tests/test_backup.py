@@ -132,6 +132,44 @@ class RecoveryDrillTests(unittest.TestCase):
                          {"diverged": "metadata_conflict", "late": "current_only", "old-only": "recovered_only"})
         self.assertEqual([p.read_bytes() for p in (held, survivor)], before)
 
+    def test_queue_audit_compares_a_legacy_snapshot_without_manual_review_column(self):
+        legacy_source = self.root / "legacy-before.sqlite"
+        with closing(sqlite3.connect(legacy_source)) as db:
+            db.executescript("""
+                CREATE TABLE knowledge_job (
+                    id INTEGER PRIMARY KEY,
+                    topic TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    token TEXT NOT NULL UNIQUE,
+                    lease_until INTEGER NOT NULL,
+                    completed INTEGER
+                );
+                CREATE TABLE knowledge_evidence (
+                    evidence_id TEXT PRIMARY KEY NOT NULL,
+                    topic TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    signal TEXT NOT NULL,
+                    priority INTEGER NOT NULL,
+                    observed INTEGER NOT NULL,
+                    job_id INTEGER REFERENCES knowledge_job(id)
+                );
+            """)
+            db.execute("""INSERT INTO knowledge_evidence
+                (evidence_id,topic,version,signal,priority,observed)
+                VALUES ('legacy','fixture','v1','correction',0,40)""")
+            db.commit()
+        current = self.root / "legacy-current.sqlite"
+        with closing(sqlite3.connect(current)) as db:
+            queue.init(db)
+            queue.enqueue(db, evidence_id="legacy", topic="fixture", version="v1",
+                          signal="correction", observed=40)
+        bundle, quarantine = self.root / "legacy-bundle", self.root / "legacy-quarantine"
+        snapshot(legacy_source, bundle, store="knowledge", revision="a" * 40)
+        restore(bundle, quarantine)
+        summary = audit(quarantine / "knowledge.sqlite3", current)
+        self.assertEqual(summary["counts"], [
+            {"difference": "same_evidence_state", "captured": "pending", "current": "pending", "count": 1}])
+
     def test_receiver_rejects_partial_duplicate_link_and_unexpected_members(self):
         expected = "assistant/manifest.json"
         for i, (names, link) in enumerate((([expected], False), ([expected, expected], False),

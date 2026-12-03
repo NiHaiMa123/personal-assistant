@@ -1,0 +1,20 @@
+[Unit]
+Description=Queue one owner-approved public Bilibili caption review
+
+[Service]
+Type=oneshot
+User=pa-brain
+Group=pa-qq
+WorkingDirectory=@CODE@
+StateDirectory=pa-qq-chat
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B -m assistant_cli.bilibili_caption_queue run --db /var/lib/pa-qq-chat/knowledge.sqlite
+SyslogIdentifier=pa-bilibili-caption-review
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+InaccessiblePaths=-/var/lib/pa-brain -/var/lib/pa-qq -/var/lib/pa-qq-memory -/var/lib/pa-owner-agent -/run/pa-owner-agent -/run/pa-qq-chat
+UMask=0077
+TimeoutStartSec=20s

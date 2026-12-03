@@ -93,6 +93,62 @@ class KnowledgeQueueTests(unittest.TestCase):
         self.assertTrue(self.finish(first, ["b", "a"]))
         self.assertFalse(self.finish(first))
 
+    def test_legacy_queue_schema_gains_manual_review_without_rewriting_rows(self):
+        legacy_path = self.path.parent / "legacy.sqlite"
+        with closing(sqlite3.connect(legacy_path)) as db:
+            db.executescript("""
+                CREATE TABLE knowledge_job (
+                    id INTEGER PRIMARY KEY,
+                    topic TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    token TEXT NOT NULL UNIQUE,
+                    lease_until INTEGER NOT NULL,
+                    completed INTEGER
+                );
+                CREATE TABLE knowledge_evidence (
+                    evidence_id TEXT PRIMARY KEY NOT NULL,
+                    topic TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    signal TEXT NOT NULL,
+                    priority INTEGER NOT NULL,
+                    observed INTEGER NOT NULL,
+                    job_id INTEGER REFERENCES knowledge_job(id)
+                );
+            """)
+            db.execute("""INSERT INTO knowledge_evidence
+                (evidence_id,topic,version,signal,priority,observed)
+                VALUES ('legacy','fixture','v1','correction',0,100)""")
+            db.commit()
+        with closing(sqlite3.connect(legacy_path)) as db:
+            queue.init(db)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(knowledge_evidence)")}
+            self.assertIn("manual_review", columns)
+            self.assertEqual(db.execute("""SELECT manual_review,job_id FROM knowledge_evidence
+                WHERE evidence_id='legacy'""").fetchone(), (0, None))
+            self.assertTrue(queue.enqueue(db, evidence_id="manual", topic="fixture", version="v1",
+                                          signal="first_topic", observed=100, manual_review=True))
+            self.assertFalse(queue.enqueue(db, evidence_id="manual", topic="fixture", version="v1",
+                                           signal="first_topic", observed=100, manual_review=True))
+            with self.assertRaises(ValueError):
+                queue.enqueue(db, evidence_id="manual", topic="fixture", version="v1",
+                              signal="first_topic", observed=100, manual_review=False)
+            self.assertEqual(db.execute("""SELECT manual_review FROM knowledge_evidence
+                WHERE evidence_id='manual'""").fetchone(), (1,))
+
+    def test_manual_review_items_are_single_item_batches_and_not_automatically_claimed(self):
+        for key in ("manual-a", "manual-b"):
+            queue.enqueue(self.db, evidence_id=key, topic="fixture", version="v1",
+                          signal="first_topic", observed=self.now, manual_review=True)
+        self.assertIsNone(queue.claim(self.db, now=self.now, include_manual=False))
+        first = self.take()
+        self.assertEqual(len(first["evidence_ids"]), 1)
+        self.assertTrue(self.finish(first))
+        second = self.take()
+        self.assertEqual(len(second["evidence_ids"]), 1)
+        self.assertNotEqual(first["evidence_ids"], second["evidence_ids"])
+        self.assertTrue(self.finish(second))
+        self.assertIsNone(self.take())
+
     def test_bounded_batches_prioritize_corrections_and_isolate_versions(self):
         for number in range(queue.BATCH_SIZE):
             self.put(f"missing-{number:03}", signal="missing_source")

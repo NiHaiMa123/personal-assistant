@@ -14,7 +14,7 @@ from .knowledge_replay import finish_review, init, review_once
 from .knowledge_review import valid_label
 
 
-def review_packet(db, doc, *, clock=time.time, ticket=None):
+def review_packet(db, doc, *, clock=time.time, ticket=None, admission=None):
     if on_recovery_hold(db):
         return {"status": "recovery_hold"}
     if not isinstance(doc, dict) or set(doc) != {"topic", "version", "bvid", "part", "published", "excerpts"}:
@@ -52,7 +52,7 @@ def review_packet(db, doc, *, clock=time.time, ticket=None):
                 or not isinstance(ticket["token"], str) or not re.fullmatch("[0-9a-f]{32}", ticket["token"])):
             raise ValueError("invalid caption claim")
     if rows and ticket is not None:
-        result = finish_review(db, ticket, rows, clock=clock)
+        result = finish_review(db, ticket, rows, clock=clock, admission=admission)
     elif rows:
         result = review_once(db, lambda *_: rows, clock=clock, pair=(topic, version))
     else:

@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import time
 
-from . import bilibili_subtitles, caption_review, knowledge_queue
+from . import bilibili_caption_queue, bilibili_subtitles, caption_review, knowledge_queue
 from .media_captions import VISUAL_CUE
 from .knowledge_review import valid_label
 
@@ -36,7 +36,9 @@ def evidence(bvid, part, *, collect=bilibili_subtitles.collect):
             "source_url": bilibili_subtitles.public_video_url(bvid, part), "cues": cues}
 
 
-def review(db, doc, *, preview=evidence):
+def review(db, doc, *, preview=evidence, clock=None):
+    if clock is None:
+        clock = time.time
     if not isinstance(doc, dict) or set(doc) != {"ticket", "bvid", "part", "reviewed"}:
         raise ValueError("invalid review envelope")
     if not bilibili_subtitles.valid_input(doc["bvid"], doc["part"]):
@@ -64,9 +66,16 @@ def review(db, doc, *, preview=evidence):
         return {"status": "recovery_hold"}
     # A replay or wrong batch is not allowed to fetch another public part.
     # The transaction in finish_review still verifies the claim after I/O.
-    job = knowledge_queue.active_claim(db, ticket["token"], ticket["evidence_ids"], int(time.time()))
+    job = knowledge_queue.active_claim(db, ticket["token"], ticket["evidence_ids"], int(clock()))
     if job is None or tuple(job[1:]) != (ticket["topic"], ticket["version"]):
         return {"status": "lost_claim"}
+    def approve_at(now):
+        return bilibili_caption_queue.ticket_binding(db, ticket, doc["bvid"], doc["part"], now=now)
+    approval = approve_at(int(clock()))
+    if approval in ("invalid", "expired"):
+        return {"status": "approval_expired" if approval == "expired" else "caption_not_approved"}
+    if approval == "approved" and len(chosen) != 1:
+        raise ValueError("one reviewed assertion per approval")
     fresh = preview(doc["bvid"], doc["part"])
     if fresh["status"] != "ok":
         return {"status": "source_not_verified", "reason": fresh["status"]}
@@ -80,7 +89,8 @@ def review(db, doc, *, preview=evidence):
                          "reviewed_summary": item["reviewed_summary"]})
     return caption_review.review_packet(db, {"topic": ticket["topic"], "version": ticket["version"],
                                            "bvid": fresh["bvid"], "part": fresh["part"],
-                                           "published": fresh["published"], "excerpts": excerpts}, ticket=ticket)
+                                           "published": fresh["published"], "excerpts": excerpts}, ticket=ticket,
+                                        clock=clock, admission=approve_at)
 
 
 def main(argv=None):

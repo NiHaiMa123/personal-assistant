@@ -115,7 +115,7 @@ python3 -m assistant_cli.knowledge_queue --db "$fixture/queue.sqlite" claim
     python3 -m assistant_cli.knowledge_public --db "$fixture/queue.sqlite" review-all
     python3 -m assistant_cli.turn_preview demo 版本 '上次查到什么版本？' --intent factual --asks-no-search --lookup-release codex --knowledge-db "$fixture/queue.sqlite"
 
-第二步访问预设的官方 API，第三步只读本地核验记录，返回当时的版本、核验时间及原始链接。在线复查失败时，当前结果仍标为未核实，旧结果单独展示。旧库中的历史结论保留，再成功访问一次官方 API 后可作为对话中的核验记录。恢复隔离中的库不会提供这些记录。
+第二步访问预设的官方 API，第三步只读本地核验记录，返回当时的版本、核验时间及原始链���。在线复查失败时，当前结果仍标为未核实，旧结果单独展示。旧库中的历史结论保留，再成功访问一次官方 API 后可作为对话中的核验记录。恢复隔离中的库不会提供这些记录。
 
 ### 重新核验已经查过的公开版本
 
@@ -166,6 +166,30 @@ Linux 可另行运行 `sh deploy/check-media-quota.sh`。它需要可启动一�
 
 平台字幕也可以使用带证据指纹的交接：`python3 -m assistant_cli.bilibili_caption_review preview BV号 分P` 只显示一个视频的每条候选秒数、短摘录和指纹。核对内容后，将 JSON `{ticket, bvid, part, reviewed}` 通过标准输入交给 `python3 -m assistant_cli.bilibili_caption_review review --db PATH`。`ticket` 使用现有知识队列 claim 的 topic、version、token、evidence_ids；`reviewed` 最多 8 条，每条只交 `second`、`excerpt_sha256` 和 `reviewed_summary`。提交步骤重新获取同一分 P，仅当时间戳和指纹仍匹配、不是需画面判断的句子、且队列领取未失效，才纳入社区证据。不发送或保存整段字幕，不用账号，不下载视频。指纹只证明核对的字幕未变，视频作者的主张仍需区分于权威事实。
 
+### 明确批准的单条字幕复核队列
+
+第一段定时接入只登记“允许复核哪一个公开分 P”。定时器不抓字幕、不下载媒体、不扫描 QQ、不推送消息，也不把任何结论写入知识库；领取、指纹预览和复核提交仍由操作者显式执行。知识库必须先存在。本人在本地用标准输入批准一条最多 4 KiB 的 JSON：
+
+```sh
+python3 -m assistant_cli.bilibili_caption_queue approve --db PATH <<'JSON'
+{"approval_id":"OWNER_RANDOM_PUBLIC_ID","topic":"公开主题","version":"v1","bvid":"BV0000000000","part":1,"observed":OBSERVED_UNIX,"expires":EXPIRES_UNIX}
+JSON
+```
+
+`approval_id` 用 8 到 64 个非私密字母、数字、点、横线或下划线；不要用账号、聊天引用或私有名称。条目只允许这七个字段，正好一个 BV 和一个从 1 开始的分 P，不接受列表、URL、结论或 `reviewed_summary`。`observed` 不得晚于批准时间；`expires` 必须在批准后 300 秒到 7 天之间。同一 ID 和相同字段重放返回 `already_approved`，不会延长有效期；同 ID 改字段会被拒绝。专用官方产品主题仍走对应官方复核入口。
+
+定时工作器手工试跑为：
+
+    python3 -m assistant_cli.bilibili_caption_queue run --db PATH
+
+每次最多把一条仍未入队且未过期的批准转入现有知识队列，证据信号为 `first_topic`；它不访问网络。输出只有状态、数量、公开主题版本、BV、分 P 和证据 ID。已经有一条字幕证据未复核完时返回 `caption_review_pending`，后续批准继续等待；重复唤醒不重抓、不重复入队。过期但未入队的批准返回 `approval_expired` 并跳过。恢复隔离中的库返回 `recovery_hold`，不写批准或队列。字幕证据带人工复核标记，自动目录回放和历史定时器不会领取它，也就不会用目录摘录把它误标为已处理；只有操作者显式执行下面的 claim 才进入指纹交接。
+
+随后仍按上一段的 operator 流程领取、预览和提交：先 `python3 -m assistant_cli.knowledge_queue --db PATH claim --pair 公开主题 v1`，再 `preview` 同一个 BV/分 P，最后把人工选出的 `reviewed` 交给 `review`。如果领取失效、批次重放、批准条目与 BV/分 P 不匹配、字幕指纹变化或命中需看画面的句子，提交在重新抓取前或写入前拒绝。字幕摘录只作为 `community` 来源入库；同主题同版本已有有效官方来源时，回答仍优先官方来源。
+
+生产模板为 `deploy/systemd/pa-bilibili-caption-review.service` 和 `.timer`，十五分钟唤醒一次。服务模板故意保留 `PrivateNetwork=yes`，因为定时步骤只做本地队列转移；真正读取公开字幕的 `preview/review` 不属于这个定时服务。审计可查看 `journalctl -u pa-bilibili-caption-review.service -o cat`：每轮应只有一行 JSON 操作结果，不含原始字幕、签名参数、Cookie、结论、QQ 引用或私有路径。模板只是接入候选；本开发任务不安装或启动它。
+
+最短无网络系统验收为 `python3 -m deploy.bilibili_caption_queue_oneshot`，覆盖批准、重复批准、定时入队、视觉依赖跳过、指纹变化拒写、操作者复核后的社区结论以及新会话回读。
+
 已有本地媒体、平台字幕缺失时，在支持 systemd 的 Linux 上可运行 `python3 -m assistant_cli.media_captions FILE BV0000000000 1 关键词`。操作者提供一个分 P 对应的 MP4 或 Matroska 文件并指定 BV 与分 P；入口不解析网址。需要本地 FFmpeg 与启动一次性系统服务的权限。超过 6 MiB 或非普通文件直接跳过。每次仅处理一项，媒体副本、提取字幕、解码器临时文件共享同一个 8 MiB 临时盘，退出或超时会卸载。第一条字幕轨可转为文本时，返回最多八个命中时间戳和短片段，识别到“这里”“向左移”等提示时标记需看画面。无可读文本轨或未命中分别返回原因，知识队列保持原状。操作者复核后才可把摘要交给上面的 `caption_review`。
 
 ### Windows 字幕交接
@@ -215,3 +239,5 @@ python3 -m assistant_cli.history_single_intake --revoke
 提交后确认 `/etc/pa-history-review/catalog.json` 已有同一公开主题/版本的已复核官方或社区来源。该目录只含公开 finding、URL、kind 和 published，不得含私聊引文、账号、reference、summary 或授权编号。具备既有 systemd 权限的发布者可等下一次 `pa-qq-history-review.timer`，或手工 `sudo systemctl start pa-qq-history-review.service`；本轮开发者不执行该启动。之后在**新的** QQ 风格会话问 `查知识 公开主题 | 版本`。回答应带官方/社区分类、北京时间核验时间和公开出处。真实单条生产输入与手机端显示在独立验证前仍标记 pending。
 
 最短隔离验收：`python3 -m deploy.history_single_intake_oneshot`；staging 入口为 `python3 deploy/stage_release.py SSH别名 --oneshot history-single-intake`。
+
+字幕队列暂不在正式共享库启用。先确认读写该库的旧版服务都不会领走需要字幕复核的工单，再启用定时器。经批准的队列每项只接受一条可核对的主张；批准到期后不得取新字幕或入库，未完成项会让出队列位置。

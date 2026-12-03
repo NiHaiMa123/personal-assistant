@@ -111,20 +111,24 @@ def _resolve(db, topic, version, now):
 
 def review_once(db, lookup, *, clock=time.time, pair=None, resolve_checked=None):
     """Look up sources outside the lock; persist the result and finish together."""
-    ticket = queue.claim(db, clock=clock, pair=pair)
+    ticket = queue.claim(db, clock=clock, pair=pair, include_manual=False)
     if ticket is None:
         return {"status": "recovery_hold" if on_recovery_hold(db) else "idle"}
     topic, version = ticket["topic"], ticket["version"]
     return finish_review(db, ticket, lookup(topic, version), clock=clock, resolve_checked=resolve_checked)
 
 
-def finish_review(db, ticket, rows, *, clock=time.time, resolve_checked=None):
+def finish_review(db, ticket, rows, *, clock=time.time, resolve_checked=None, admission=None):
     """Resolve only the exact, still-leased batch supplied by the caller."""
     topic, version = ticket["topic"], ticket["version"]
     sources = _validated_rows(list(rows))
     db.execute("BEGIN IMMEDIATE")
     with db:
         now = int(clock())
+        if admission is not None:
+            state = admission(now)
+            if state not in ("legacy", "approved"):
+                return {"status": "approval_expired" if state == "expired" else "caption_not_approved"}
         job = queue._finish_job(db, ticket["token"], ticket["evidence_ids"], now)
         if job is None:
             return {"status": "lost_claim"}

@@ -26,7 +26,9 @@ def audit(recovered, current, *, report=None):
             raise ValueError("expected a quarantined snapshot")
 
         def states(schema):
-            return f"""SELECT e.evidence_id,e.topic,e.version,e.signal,e.observed,
+            columns = {row[1] for row in db.execute(f"PRAGMA {schema}.table_info(knowledge_evidence)")}
+            manual = "e.manual_review" if "manual_review" in columns else "0"
+            return f"""SELECT e.evidence_id,e.topic,e.version,e.signal,e.observed,{manual} AS manual_review,
                 CASE WHEN e.job_id IS NULL THEN 'pending'
                      WHEN j.id IS NULL OR (e.topic,e.version) != (j.topic,j.version) THEN 'invalid_job'
                      WHEN j.completed IS NULL THEN 'claimed' ELSE 'completed' END AS state
@@ -35,8 +37,8 @@ def audit(recovered, current, *, report=None):
         rows = db.execute(f"""WITH old AS ({states("captured")}), live AS ({states("main")}),
             ids AS (SELECT evidence_id FROM old UNION SELECT evidence_id FROM live)
             SELECT ids.evidence_id, old.state, live.state,
-                   (old.topic,old.version,old.signal,old.observed) =
-                   (live.topic,live.version,live.signal,live.observed)
+                   (old.topic,old.version,old.signal,old.observed,old.manual_review) =
+                   (live.topic,live.version,live.signal,live.observed,live.manual_review)
             FROM ids LEFT JOIN old USING(evidence_id) LEFT JOIN live USING(evidence_id)
             ORDER BY ids.evidence_id""")
         counts = Counter()
