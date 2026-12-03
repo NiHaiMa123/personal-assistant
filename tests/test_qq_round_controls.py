@@ -33,6 +33,30 @@ class QQRoundControlsTest(unittest.TestCase):
             self.assertIsNone(qq_chat.round_control("暂停项目"))
             self.assertIn("没有改变", c.reply(s, "继续助手"))
 
+    def test_project_exact_commands_bypass_model_deduplicate_and_distinguish_state(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(qq_chat, "exchange") as exchange, \
+                patch.object(qq_chat.project_control, "execute") as project:
+            db = Path(root) / "public.sqlite"
+            session = "a" * 64
+            c = qq_chat.Conversation("/unused", db)
+            c.agent_socket = "fixture-agent"
+            project.return_value = {"detail": "暂停请求已写入，尚未暂停。"}
+            self.assertIn("尚未暂停", c.reply(session, "暂停后台任务", message_id="p1"))
+            project.assert_called_once_with('{"action": "pause"}')
+            restarted = qq_chat.Conversation("/unused", db)
+            self.assertIn("没有再次", restarted.reply(session, "暂停后台任务", message_id="p1"))
+            self.assertIn("未改变", c.reply(session, "继续后台任务"))
+            self.assertEqual(project.call_count, 1)
+            project.return_value = {"state": "idle"}
+            self.assertIn("没有可暂停", c.reply(session, "后台任务状态"))
+            project.return_value = {"state": "idle", "checkpoint_state": "paused"}
+            self.assertIn("已停", c.reply(session, "后台任务状态", message_id="s1"))
+            project.return_value = {"detail": "继续请求已写入。"}
+            self.assertIn("继续请求", c.reply(session, "继续后台任务", message_id="r1"))
+            self.assertIn("本人 QQ 单聊", c.tool(session, "project-control", '{"action":"pause"}'))
+            exchange.assert_not_called()
+            self.assertEqual(project.call_count, 4)
+
     def test_uncertain_control_is_not_replayed(self):
         with tempfile.TemporaryDirectory() as root, patch.object(qq_chat, "exchange", side_effect=OSError) as exchange:
             s = "a" * 64

@@ -147,6 +147,8 @@ class Conversation:
             return json.dumps(project_context(), ensure_ascii=False)
         if name == "project-control":
             try:
+                if json.loads(text) in ({"action": "pause"}, {"action": "resume"}):
+                    return "请在本人 QQ 单聊直接发送：暂停后台任务 或 继续后台任务。"
                 return json.dumps(project_control.execute(text), ensure_ascii=False)
             except ValueError as exc:
                 return "项目控制操作未执行：" + str(exc)
@@ -241,6 +243,38 @@ class Conversation:
         return "这项调用未执行。"
 
     def reply(self, session, text, images=None, message_id=None):
+        project_action = {"后台任务状态": "status", "暂停后台任务": "pause",
+                          "继续后台任务": "resume"}.get(text.strip()) if not images else None
+        if project_action:
+            if project_action != "status":
+                if not message_id:
+                    return "这条控制消息没有编号，未改变后台任务。"
+                try:
+                    if not claim_round_control(Path(self.public_db).parent / "round-control.sqlite",
+                                               session, message_id, int(time.time())):
+                        return "已收到过这条控制指令，没有再次执行。"
+                except (OSError, sqlite3.Error):
+                    return "暂时无法记录控制指令，未改变后台任务。"
+            try:
+                result = project_control.execute(json.dumps({"action": project_action}))
+            except (OSError, ValueError):
+                return "暂时无法确认后台任务状态。原控制指令不会自动重试。"
+            if project_action != "status":
+                return result.get("detail") or "暂时无法确认控制结果。"
+            checkpoint = result.get("checkpoint_state")
+            if checkpoint == "waiting_to_pause":
+                return "后台任务正在收尾当前步骤，结束后暂停。"
+            if checkpoint == "paused":
+                return "后台任务已停在检查点。"
+            if checkpoint == "running":
+                return "后台检查点工单正在运行。"
+            if checkpoint in {"ambiguous", "unknown_step", "unavailable"}:
+                return "后台任务的检查点状态需要核对，暂不能安全停续。"
+            if result.get("state") == "idle":
+                return "后台当前空闲，没有可暂停的检查点工单。"
+            if result.get("state") in {"running", "processing", "paused", "waiting_permission", "editor_busy", "no_recent_activity"}:
+                return "后台终端正在工作或等待操作，当前没有可验证的检查点工单。"
+            return "暂时无法确认后台任务状态。"
         action = round_control(text) if not images else None
         if action:
             if not self.agent_socket:

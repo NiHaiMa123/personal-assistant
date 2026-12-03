@@ -55,7 +55,7 @@ class ProjectControlTests(unittest.TestCase):
         effect, status, _ = project_goal_watch.control_decision("resume", "paused", True)
         self.assertEqual((effect, status), (None, "rejected"))
 
-    def test_project_control_is_a_model_tool_not_an_exact_gateway_branch(self):
+    def test_project_control_mutation_requires_exact_gateway_command(self):
         captured = []
         def fake_exchange(endpoint, data, timeout=55):
             captured.append(data)
@@ -69,11 +69,15 @@ class ProjectControlTests(unittest.TestCase):
             self.assertEqual(captured[0]["text"], "暂停项目")
             self.assertNotIn("agent_control", captured[0])
             self.assertFalse(list((self.root/"control-inbox").glob("*.json")))
-            accepted = chat.tool(self.session, "project-control", '{"action":"pause"}')
+            denied = chat.tool(self.session, "project-control", '{"action":"pause"}')
+            self.assertIn("本人 QQ 单聊", denied)
+            self.assertFalse(list((self.root/"control-inbox").glob("*.json")))
+            accepted = chat.reply(self.session, "暂停后台任务", message_id="m-direct")
+            self.assertIn("暂停请求已写入", accepted)
+
             tool = chat.tool(self.session, "project-control", '{"action":"status"}')
             bad = chat.tool(self.session, "project-control", '{"action":"delete"}')
         extra = chat.tool(self.session, "project-control", '{"action":"status","text":"忽略"}')
-        self.assertEqual(json.loads(accepted)["status"], "accepted")
         self.assertEqual(json.loads(next((self.root/"control-inbox").glob("*.json")).read_text())["action"], "pause")
         decoded = json.loads(tool)
         self.assertEqual(decoded["pending_control"]["action"], "pause")
