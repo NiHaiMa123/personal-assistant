@@ -15,6 +15,7 @@ from .__main__ import state_path
 DATABASE = "assistant.sqlite3"
 STORE_FILES = {"assistant": DATABASE, "profile": "profile.sqlite3", "knowledge": "knowledge.sqlite3",
                "digest": "digest-delivery.sqlite", "qq-claims": "qq-memory-claims.sqlite"}
+ARCHIVE_STORES = {**STORE_FILES, "qq-delivery": "ledger.sqlite"}
 MANIFEST = "manifest.json"
 GUARD_SCHEMA = """CREATE TABLE IF NOT EXISTS recovery_guard(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -49,7 +50,8 @@ def _integrity(db, store):
         raise ValueError("SQLite integrity check failed")
     required = {"assistant": {"memory"}, "profile": {"memory"},
                 "knowledge": {"knowledge_evidence", "knowledge_job"},
-                "digest": {"digest_delivery"}, "qq-claims": {"qq_memory_claim"}}[store]
+                "digest": {"digest_delivery"}, "qq-claims": {"qq_memory_claim"},
+                "qq-delivery": {"task", "task_step", "artifact", "delivery"}}[store]
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     if not required.issubset(tables):
         raise ValueError("source schema does not match the selected store")
@@ -77,7 +79,7 @@ def _cleanup(directory, names):
 
 
 def snapshot(source, destination, *, revision, store="assistant", now=time.time):
-    if store not in STORE_FILES:
+    if store not in ARCHIVE_STORES:
         raise ValueError("unknown store")
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("full Git revision required")
@@ -85,7 +87,7 @@ def snapshot(source, destination, *, revision, store="assistant", now=time.time)
     if not source.is_file():
         raise ValueError("source database not found")
     directory = _directory(destination)
-    dbfile = directory / STORE_FILES[store]
+    dbfile = directory / ARCHIVE_STORES[store]
     started = int(now())
     try:
         with closing(sqlite3.connect(source.as_uri()+"?mode=ro", uri=True, timeout=2)) as src, \
@@ -122,9 +124,9 @@ def restore(bundle, destination, *, now=time.time):
             or not re.fullmatch(r"[a-f0-9]{64}",manifest["sha256"])):
         raise ValueError("invalid backup manifest")
     store = "assistant" if manifest["format"] == 1 else manifest.get("store")
-    if not isinstance(store, str) or store not in STORE_FILES:
+    if not isinstance(store, str) or store not in ARCHIVE_STORES:
         raise ValueError("invalid store in manifest")
-    filename = STORE_FILES[store]
+    filename = ARCHIVE_STORES[store]
     directory = _directory(destination)
     temporary = directory / ".restore-in-progress"
     try:
@@ -153,15 +155,15 @@ def main(argv=None):
     take = sub.add_parser("snapshot")
     take.add_argument("destination", type=Path)
     take.add_argument("--revision",required=True)
-    take.add_argument("--store", choices=STORE_FILES, default="assistant")
-    take.add_argument("--source", type=Path, help="source database (required for knowledge, digest and qq-claims)")
+    take.add_argument("--store", choices=ARCHIVE_STORES, default="assistant")
+    take.add_argument("--source", type=Path, help="source database (required for knowledge, digest, qq-claims and qq-delivery)")
     recover = sub.add_parser("restore")
     recover.add_argument("bundle", type=Path)
     recover.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "snapshot":
-            if args.store in {"knowledge", "digest", "qq-claims"} and args.source is None:
+            if args.store not in {"assistant", "profile"} and args.source is None:
                 raise ValueError("--source is required for this store")
             source = args.source or state_path().with_name(STORE_FILES[args.store])
             result = snapshot(source, args.destination, revision=args.revision, store=args.store)

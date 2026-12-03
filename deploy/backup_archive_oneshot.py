@@ -1,4 +1,4 @@
-"""Exercise sealed archive handoff and receipt-bound quarantine with five synthetic stores."""
+"""Exercise sealed archive handoff and receipt-bound quarantine with legacy five-store and expanded six-store archives."""
 from contextlib import closing
 import json
 import os
@@ -8,7 +8,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from assistant_cli.backup import STORE_FILES
+from assistant_cli import qq_delivery, session_ledger
+from assistant_cli.backup import ARCHIVE_STORES, STORE_FILES
+from assistant_cli.qq_delivery_recovery import audit
 from assistant_cli.knowledge_queue import claim
 from deploy.recovery_fixture import prepare
 
@@ -56,6 +58,52 @@ def main():
                     if store == "knowledge":
                         assert claim(db) is None
                         assert db.execute("SELECT count(*) FROM knowledge_evidence").fetchone()[0] == 5
+            ledger = root / "source" / ARCHIVE_STORES["qq-delivery"]
+            with closing(session_ledger.connect(ledger)) as db:
+                session_ledger.init(db)
+                task_id = session_ledger.open_task(db, session="fixture", origin_turn=1,
+                                                   summary="fixture", now=1)
+                for delivery_id, time in (("a", 2), ("b", 3)):
+                    assert session_ledger.register_delivery(
+                        db, delivery_id=delivery_id, task_id=task_id, revision=1,
+                        filename=delivery_id + ".txt", body=b"synthetic", target="fixture", now=time
+                    )["status"] == "registered"
+                assert session_ledger.claim_deliveries(db, 4, limit=1)[0]["id"] == "a"
+                assert session_ledger.mark_uploading(db, "a", 5)
+                assert session_ledger.mark_uploaded(db, "a", "fixture-ref", 6)
+                assert session_ledger.begin_send(db, "a", 7)
+                # Keep the writer open so this validates the actual WAL snapshot path.
+                sources.write_text(json.dumps({s: str(root / "source" / n)
+                                               for s, n in ARCHIVE_STORES.items()}))
+                expanded = root / "expanded"
+                full = json.loads(subprocess.check_output([*seal, "--fingerprint", fingerprint,
+                                                            "--destination", str(expanded)]))
+                assert full["stores"] == 6
+                assert session_ledger.mark_sent(db, "a", "later-fixture-receipt", 8)
+            for source, count, digest in ((archive, 6, receipt["sha256"]),
+                                          (expanded / "backup.gpg", 5, full["sha256"])):
+                refused = subprocess.run([*open_cmd, "--archive", str(source), "--revision", revision,
+                                          "--sha256", digest, "--expect-stores", str(count),
+                                          "--destination", str(root / "miscount")], capture_output=True)
+                assert refused.returncode == 2 and b"count differs" in refused.stderr
+                assert not (root / "miscount").exists()
+            restored = root / "restored-expanded"
+            returned = json.loads(subprocess.check_output([*open_cmd, "--archive", str(expanded / "backup.gpg"),
+                                           "--revision", revision, "--sha256", full["sha256"],
+                                           "--expect-stores", "6", "--destination", str(restored)]))
+            assert returned["stores"] == 6
+            recovered = restored / "stores" / "qq-delivery" / "ledger.sqlite"
+            def should_not_send(*_):
+                raise AssertionError("quarantined ledger attempted a transport phase")
+            with closing(session_ledger.connect(recovered)) as db:
+                assert session_ledger.recover_interrupted(db, 100) == {"unknown": 0, "released": 0}
+                assert qq_delivery.run_once(db, 101, should_not_send)["claimed"] == 0
+                assert session_ledger.delivery_state(db, "a")["state"] == "sending"
+                assert session_ledger.delivery_state(db, "b")["state"] == "registered"
+            outcome = audit(recovered, ledger)
+            assert outcome["total_ids"] == 2
+            assert {item["reason"] for item in outcome["counts"]} == {"matched_current_receipt", "not_proven"}
+            print("Expanded archive: six stores held; newer fixture receipt checked without sending.")
             print("Archive custody: pinned recipient, sealed five stores, refused wrong receipt/revision;"
                   " five guarded databases published together and held queue remained idle.")
         finally:

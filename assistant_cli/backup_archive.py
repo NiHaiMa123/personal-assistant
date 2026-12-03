@@ -1,4 +1,4 @@
-"""Seal five explicit SQLite stores for custody and restore a checked archive into quarantine."""
+"""Seal explicit SQLite stores for custody and recover into quarantine."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -17,23 +17,39 @@ from . import backup
 MIB = 1024 * 1024
 
 
-def unpack(archive, destination, *, member_limit):
-    expected = {f"{s}/{n}" for s, name in backup.STORE_FILES.items() for n in (name, backup.MANIFEST)}
+def _members(stores):
+    return {f"{store}/{name}" for store, filename in stores.items() for name in (filename, backup.MANIFEST)}
+
+
+def unpack(archive, destination, *, member_limit, expect_stores=None):
+    legacy = _members(backup.STORE_FILES)
+    expanded = _members(backup.ARCHIVE_STORES)
+    files, directories = set(), set()
     with tarfile.open(archive, "r:") as tar:
         for member in tar:
-            if member.isdir() and member.name in backup.STORE_FILES:
+            if member.isdir() and member.name in backup.ARCHIVE_STORES and member.size == 0:
+                if member.name in directories:
+                    raise ValueError("duplicate snapshot directory")
+                directories.add(member.name)
                 continue
-            if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.name not in expected
-                    or not 0 < member.size <= member_limit
+            if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.name not in expanded
+                    or member.name in files or not 0 < member.size <= member_limit
                     or (member.name.endswith("/" + backup.MANIFEST) and member.size > 16384)):
                 raise ValueError("unexpected snapshot archive member")
-            expected.remove(member.name)
+            files.add(member.name)
             path = destination / member.name
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with tar.extractfile(member) as stream, path.open("xb") as out:
+            with tar.extractfile(member) as stream, backup._private_file(path).open("wb") as out:
                 shutil.copyfileobj(stream, out)
-    if expected:
+    if files == expanded:
+        selected = backup.ARCHIVE_STORES
+    elif files == legacy and directories <= backup.STORE_FILES.keys():
+        selected = backup.STORE_FILES
+    else:
         raise ValueError("incomplete snapshot archive")
+    if expect_stores is not None and len(selected) != expect_stores:
+        raise ValueError("archive store count differs from the handoff receipt")
+    return selected
 
 
 @contextmanager
@@ -91,8 +107,11 @@ def public_key(path, expected, work):
 
 
 def seal(sources, destination, revision, keyfile, fingerprint, limit):
-    if not isinstance(sources, dict) or sources.keys() != backup.STORE_FILES.keys():
-        raise ValueError("supply exactly the five named stores")
+    if not isinstance(sources, dict):
+        raise ValueError("supply a source map")
+    stores = backup.ARCHIVE_STORES if sources.keys() == backup.ARCHIVE_STORES.keys() else backup.STORE_FILES
+    if sources.keys() != stores.keys():
+        raise ValueError("supply the exact legacy five stores or all six with qq-delivery")
     if not all(isinstance(p, str) and Path(p).is_absolute() for p in sources.values()):
         raise ValueError("supply absolute local database paths")
     paths = [Path(p) for p in sources.values()]
@@ -103,7 +122,7 @@ def seal(sources, destination, revision, keyfile, fingerprint, limit):
         recipient = public_key(keyfile, fingerprint, work)
         archive = work / "snapshots.tar"
         with tarfile.open(archive, "x:", format=tarfile.USTAR_FORMAT) as tar:
-            for store, name in backup.STORE_FILES.items():
+            for store, name in stores.items():
                 bundle = work / store
                 backup.snapshot(sources[store], bundle, store=store, revision=revision)
                 for filename in (name, backup.MANIFEST):
@@ -127,7 +146,7 @@ def seal(sources, destination, revision, keyfile, fingerprint, limit):
             "recipient": fingerprint.upper(), "sha256": digest}
 
 
-def recover(archive, destination, revision, checksum, keyring, limit):
+def recover(archive, destination, revision, checksum, keyring, limit, *, expect_stores=None):
     if not re.fullmatch(r"[0-9a-f]{64}", checksum) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected a ciphertext SHA-256 and full code revision")
     if not keyring.is_dir():
@@ -151,12 +170,12 @@ def recover(archive, destination, revision, checksum, keyring, limit):
                  "--output", "-", "--decrypt", str(cipher)], output=out)
         if plain.stat().st_size > limit:
             raise ValueError("snapshot archive exceeds configured size")
-        unpack(plain, work / "unpacked", member_limit=limit)
+        stores = unpack(plain, work / "unpacked", member_limit=limit, expect_stores=expect_stores)
         # Only publish the complete guarded set, on the destination filesystem.
         with TemporaryDirectory(prefix=".restoring-", dir=dest) as staging:
             prepared = Path(staging) / "stores"
             prepared.mkdir(mode=0o700)
-            for store in backup.STORE_FILES:
+            for store in stores:
                 bundle = work / "unpacked" / store
                 manifest = json.loads((bundle / backup.MANIFEST).read_bytes())
                 if not isinstance(manifest, dict) or manifest.get("code_revision") != revision:
@@ -166,20 +185,21 @@ def recover(archive, destination, revision, checksum, keyring, limit):
                     raise ValueError("snapshot store does not match archive member")
                 backup.restore(bundle, prepared / store)
             prepared.rename(dest / "stores")
-    return {"status": "review_only", "stores": len(backup.STORE_FILES), "revision": revision}
+    return {"status": "review_only", "stores": len(stores), "revision": revision}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     pack = commands.add_parser("seal")
-    pack.add_argument("--sources", type=Path, required=True, help="private JSON object of five absolute paths")
+    pack.add_argument("--sources", type=Path, required=True, help="private JSON object of five or six named absolute paths")
     pack.add_argument("--recipient-key", type=Path, required=True)
     pack.add_argument("--fingerprint", required=True)
     open_cmd = commands.add_parser("restore")
     open_cmd.add_argument("--archive", type=Path, required=True)
     open_cmd.add_argument("--sha256", required=True)
     open_cmd.add_argument("--keyring", type=Path, required=True)
+    open_cmd.add_argument("--expect-stores", type=int, choices=(5, 6), help="store count on the handoff receipt")
     for cmd in (pack, open_cmd):
         cmd.add_argument("--revision", required=True)
         cmd.add_argument("--destination", type=Path, required=True, help="new directory outside the checkout")
@@ -197,7 +217,7 @@ def main(argv=None):
                           args.fingerprint, args.max_mib * MIB)
         else:
             result = recover(args.archive, args.destination, args.revision, args.sha256,
-                             args.keyring, args.max_mib * MIB)
+                             args.keyring, args.max_mib * MIB, expect_stores=args.expect_stores)
     except (OSError, ValueError, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"archive operation failed: {exc}\n")
     print(json.dumps(result, sort_keys=True))
