@@ -8,8 +8,9 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 
-from . import bilibili_subtitles, caption_review
+from . import bilibili_subtitles, caption_review, knowledge_queue
 from .media_captions import VISUAL_CUE
 from .knowledge_review import valid_label
 
@@ -38,6 +39,8 @@ def evidence(bvid, part, *, collect=bilibili_subtitles.collect):
 def review(db, doc, *, preview=evidence):
     if not isinstance(doc, dict) or set(doc) != {"ticket", "bvid", "part", "reviewed"}:
         raise ValueError("invalid review envelope")
+    if not bilibili_subtitles.valid_input(doc["bvid"], doc["part"]):
+        raise ValueError("expected one public BV and one part")
     ticket = doc["ticket"]
     chosen = doc["reviewed"]
     if (not isinstance(ticket, dict) or set(ticket) != {"topic", "version", "token", "evidence_ids"}
@@ -59,6 +62,11 @@ def review(db, doc, *, preview=evidence):
     # No network or source processing before validation, and no DB write if the source changed.
     if caption_review.on_recovery_hold(db):
         return {"status": "recovery_hold"}
+    # A replay or wrong batch is not allowed to fetch another public part.
+    # The transaction in finish_review still verifies the claim after I/O.
+    job = knowledge_queue.active_claim(db, ticket["token"], ticket["evidence_ids"], int(time.time()))
+    if job is None or tuple(job[1:]) != (ticket["topic"], ticket["version"]):
+        return {"status": "lost_claim"}
     fresh = preview(doc["bvid"], doc["part"])
     if fresh["status"] != "ok":
         return {"status": "source_not_verified", "reason": fresh["status"]}

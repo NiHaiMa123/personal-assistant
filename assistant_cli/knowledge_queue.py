@@ -150,8 +150,9 @@ def complete(db, *, token, evidence_ids, now=None, clock=time.time):
         return _finish_job(db, token, evidence_ids, now) is not None
 
 
-def _finish_job(db, token, evidence_ids, now):
-    """Mark the batch processed inside the caller's write transaction."""
+def active_claim(db, token, evidence_ids, now):
+    """Match an exact current lease without acknowledging any evidence."""
+
     if not isinstance(evidence_ids, (list, tuple)) or not all(map(valid_label, evidence_ids)):
         return None
     if db.execute("SELECT 1 FROM recovery_guard").fetchone():
@@ -162,7 +163,14 @@ def _finish_job(db, token, evidence_ids, now):
     """, (token, now)).fetchone()
     if job is None or sorted(evidence_ids) != _members(db, job[0]):
         return None
-    db.execute("UPDATE knowledge_job SET completed=? WHERE id=?", (now, job[0]))
+    return job
+
+
+def _finish_job(db, token, evidence_ids, now):
+    """Mark the batch processed inside the caller's write transaction."""
+    job = active_claim(db, token, evidence_ids, now)
+    if job is not None:
+        db.execute("UPDATE knowledge_job SET completed=? WHERE id=?", (now, job[0]))
     return job
 
 
