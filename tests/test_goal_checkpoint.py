@@ -13,11 +13,12 @@ from assistant_cli import project_control, project_requests
 from assistant_cli.goal_checkpoint import (
     begin_step, complete_step, connect, identity_binding, job_status, next_step, register_job, request_control,
 )
-from deploy.project_goal_watch import checkpoint_suppressed, process_checkpoint_controls, select_dispatch_id, dispatch_instruction, checkpoint_state, checkpoint_snapshot, reconcile_checkpoint_orders
+from deploy.project_goal_watch import checkpoint_suppressed, process_checkpoint_controls, select_dispatch_id, dispatch_instruction, checkpoint_state, checkpoint_snapshot
 
 SESSION = "session-exact-1"
 OWNER = "o" * 64
 DIGEST = "0" * 64
+CHECKPOINT_CODE = "/opt/pa-goal-checkpoint/test-v1"
 
 
 def checkpoint_db(root):
@@ -132,10 +133,24 @@ class GoalCheckpointTests(unittest.TestCase):
 
         inbox = self.root / "qq-inbox" / "requests.sqlite"
         inbox.parent.mkdir()
+        checkpoint = connect(db)
+        identity = identity_binding(checkpoint, job, session_id=SESSION)
         with project_requests.connect(inbox) as queue:
             queue.execute("INSERT INTO owner_request VALUES(?,?,?,?, 'claimed', NULL, 1)", (job, SESSION, "o", "t"))
-        done = subprocess.run(
+            queue.execute("INSERT INTO checkpoint_order_identity VALUES(?,?,?,?,?,?)",
+                          (job, job, identity["namespace"], identity["session_id"], identity["spec_sha256"], identity["created"]))
+        # checkpoint-pause is a hold receipt, not a way to invent a stale pause.
+        paused = request_control(checkpoint, job, "pause", session_id=SESSION, sequence=100, now=20)
+        self.assertEqual(paused["state"], "paused")
+        checkpoint.close()
+        missing_proof = subprocess.run(
             [sys.executable, "-B", "-m", "assistant_cli.project_requests", "--db", str(inbox), "checkpoint-pause", job],
+            input="paused at checkpoint", text=True, capture_output=True,
+        )
+        self.assertNotEqual(missing_proof.returncode, 0)
+        done = subprocess.run(
+            [sys.executable, "-B", "-m", "assistant_cli.project_requests", "--db", str(inbox),
+             "--checkpoint-db", str(db), "checkpoint-pause", job],
             input="paused at checkpoint", text=True, capture_output=True,
         )
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -145,12 +160,16 @@ class GoalCheckpointTests(unittest.TestCase):
 
         submitted = subprocess.run(
             [sys.executable, "-B", "-m", "assistant_cli.project_requests", "--db", str(inbox),
-             "--checkpoint-db", str(db), "--owner-session", OWNER, "--goal-session", SESSION, "--original", "private original",
+             "--checkpoint-db", str(db), "--checkpoint-code", CHECKPOINT_CODE,
+             "--owner-session", OWNER, "--goal-session", SESSION, "--original", "private original",
              "--task", "synthetic work", "--steps", "step-one", "submit-checkpoint"],
             text=True, capture_output=True,
         )
         self.assertEqual(submitted.returncode, 0, submitted.stderr)
-        self.assertIn("quiet-checkpoint-protocol", project_requests.recent(inbox, OWNER)[0]["task"])
+        task = project_requests.recent(inbox, OWNER)[0]["task"]
+        self.assertIn("quiet-checkpoint-protocol", task)
+        self.assertIn("checkpoint_launcher.py", task)
+        self.assertNotIn("python3 -m assistant_cli.goal_checkpoint", task)
 
     def test_complete_pause_commit_race_always_finishes_paused_not_running(self):
         now = int(time.time())
@@ -212,38 +231,46 @@ class GoalCheckpointTests(unittest.TestCase):
         self.db = connect(self.root / "checkpoint-state" / "goal-checkpoint.sqlite")
         self.assertEqual(job_status(self.db, "job-1", session_id=SESSION)["state"], "running")
 
-    def test_checkpoint_order_requeues_same_job_identity_after_resume(self):
+    def test_checkpoint_order_same_id_is_claimable_after_resume_without_queue_rewrite(self):
         isolated = TemporaryDirectory()
         self.addCleanup(isolated.cleanup)
         self.root = Path(isolated.name)
         inbox = self.root / "qq-inbox" / "requests.sqlite"
         inbox.parent.mkdir()
+        cp = checkpoint_db(self.root)
         ident = project_requests.submit_checkpoint_order(
-            inbox, self.root / "checkpoint-state" / "goal-checkpoint.sqlite", OWNER, SESSION, "owner original", "do deploy", ["step-a", "step-b"]
+            inbox, cp, OWNER, SESSION, "owner original", "do deploy", ["step-a", "step-b"], checkpoint_code=CHECKPOINT_CODE
         )
         self.assertEqual(len(ident), 32)
         task = project_requests.recent(inbox, OWNER)[0]["task"]
         self.assertIn("quiet-checkpoint-protocol", task)
         self.assertIn("allowed_steps=step-a,step-b", task)
+        self.assertIn("checkpoint_launcher.py", task)
         self.assertNotIn(SESSION, task)
-        # Claim the order, then a pause lands before the next indivisible step starts.
-        with project_requests.connect(inbox) as queue:
-            queue.execute("UPDATE owner_request SET state='claimed' WHERE id=?", (ident,))
-        publish_checkpoint_status(self.root, checkpoint_db(self.root), job_id=ident, observed=20)
+        claimed = project_requests.take_request(inbox, ident, checkpoint_path=cp, now=20)
+        self.assertFalse(claimed["checkpoint_resumed"])
+        publish_checkpoint_status(self.root, cp, job_id=ident, observed=20)
         project_control.request("pause", self.root, now=20)
         results = process_checkpoint_controls(self.root, SESSION, 21)
         self.assertEqual(results[0]["status"], "accepted")
         self.assertTrue(checkpoint_suppressed(self.root, SESSION))
-        checkpoint = connect(self.root / "checkpoint-state" / "goal-checkpoint.sqlite")
+        checkpoint = connect(cp)
         self.assertEqual(begin_step(checkpoint, ident, "step-a", session_id=SESSION, now=22)["status"], "paused")
-        project_requests.checkpoint_pause(inbox, ident, "paused before step-a")
-        publish_checkpoint_status(self.root, checkpoint_db(self.root), job_id=ident, observed=30)
+        project_requests.checkpoint_pause(inbox, ident, "paused before step-a", checkpoint_path=cp, now=22)
+        publish_checkpoint_status(self.root, cp, job_id=ident, observed=30)
         project_control.request("resume", self.root, now=30)
         results = process_checkpoint_controls(self.root, SESSION, 31)
-        self.assertEqual((results[0]["status"], results[0]["requeued"]), ("accepted", 1))
+        self.assertEqual(results[0]["status"], "accepted")
+        self.assertNotIn("requeued", results[0])
         with project_requests.connect(inbox) as queue:
             row = queue.execute("SELECT state FROM owner_request WHERE id=?", (ident,)).fetchone()
-        self.assertEqual(row["state"], "queued")
+        self.assertEqual(row["state"], "checkpoint_paused")
+        self.assertEqual(select_dispatch_id(inbox, cp, SESSION, now=31), ident)
+        resumed = project_requests.take_request(inbox, ident, checkpoint_path=cp, now=31)
+        self.assertTrue(resumed["checkpoint_resumed"])
+        with project_requests.connect(inbox) as queue:
+            state = queue.execute("SELECT state FROM owner_request WHERE id=?", (ident,)).fetchone()["state"]
+        self.assertEqual(state, "claimed")
         self.assertFalse(checkpoint_suppressed(self.root, SESSION))
         checkpoint.close()
 
@@ -257,7 +284,7 @@ class GoalCheckpointTests(unittest.TestCase):
         inbox = project / "qq-inbox" / "requests.sqlite"
         inbox.parent.mkdir()
         ident = project_requests.submit_checkpoint_order(
-            inbox, project / "checkpoint-state" / "goal-checkpoint.sqlite", OWNER, SESSION, "owner original", "checkpointed", ["step-a"]
+            inbox, project / "checkpoint-state" / "goal-checkpoint.sqlite", OWNER, SESSION, "owner original", "checkpointed", ["step-a"], checkpoint_code=CHECKPOINT_CODE
         )
         ordinary = project_requests.submit(inbox, SESSION, "ordinary original", "ordinary task")
         # Pausing the opt-in order suppresses that row but leaves the ordinary queued order eligible.
@@ -288,12 +315,17 @@ class GoalCheckpointTests(unittest.TestCase):
 
     def test_dispatch_instruction_is_checkpoint_aware_and_never_terminal_control(self):
         ident = "d" * 32
+        inbox = self.root / "qq-inbox" / "requests.sqlite"
+        cp = checkpoint_db(self.root)
         ordinary = dispatch_instruction(ident, False)
-        checkpointed = dispatch_instruction(ident, True)
+        checkpointed = dispatch_instruction(ident, True, checkpoint_code=CHECKPOINT_CODE, inbox=inbox, checkpoint_db=cp)
         self.assertIn("finish " + ident, ordinary)
-        self.assertNotIn("checkpoint-pause if paused", ordinary)
+        self.assertNotIn("checkpoint-pause", ordinary)
+        self.assertIn("checkpoint_launcher.py", checkpointed)
+        self.assertIn(" -I -B ", checkpointed)
+        self.assertIn(" take " + ident + "\n", checkpointed)
         self.assertIn("quiet checkpoint instructions", checkpointed)
-        self.assertIn("checkpoint-pause if paused", checkpointed)
+        self.assertNotIn("python3 -m assistant_cli.project_requests take " + ident, checkpointed)
         for text in (ordinary, checkpointed):
             self.assertNotIn("Ctrl+C", text)
             self.assertNotIn("SIGSTOP", text)
@@ -307,24 +339,24 @@ class GoalCheckpointTests(unittest.TestCase):
         self.assertEqual(checkpoint_state(self.root, SESSION), "waiting_to_pause")
 
 
-    def test_recovered_duplicate_resume_still_requeues_and_active_job_is_not_redispatched(self):
+    def test_recovered_duplicate_resume_keeps_same_row_and_active_job_is_not_redispatched(self):
         isolated = TemporaryDirectory()
         self.addCleanup(isolated.cleanup)
         root = Path(isolated.name)
         inbox = root / "qq-inbox" / "requests.sqlite"
         inbox.parent.mkdir()
+        cp = checkpoint_db(root)
         ident = project_requests.submit_checkpoint_order(
-            inbox, root / "checkpoint-state" / "goal-checkpoint.sqlite", OWNER, SESSION, "owner original", "checkpointed", ["step-a", "step-b"]
+            inbox, cp, OWNER, SESSION, "owner original", "checkpointed", ["step-a", "step-b"], checkpoint_code=CHECKPOINT_CODE
         )
-        with project_requests.connect(inbox) as queue:
-            queue.execute("UPDATE owner_request SET state='claimed' WHERE id=?", (ident,))
-        checkpoint = connect(root / "checkpoint-state" / "goal-checkpoint.sqlite")
+        project_requests.take_request(inbox, ident, checkpoint_path=cp, now=19)
+        checkpoint = connect(cp)
         request_control(checkpoint, ident, "pause", session_id=SESSION, sequence=100, now=20)
-        project_requests.checkpoint_pause(inbox, ident, "paused before step-a")
+        project_requests.checkpoint_pause(inbox, ident, "paused before step-a", checkpoint_path=cp, now=20)
 
-        # Simulate a crash after the checkpoint resume commit but before queue requeue/result.
-        publish_checkpoint_status(root, checkpoint_db(root), job_id=ident, observed=30)
-        made = project_control.request("resume", root, now=30)
+        # Simulate a crash after the checkpoint resume commit but before the control result.
+        publish_checkpoint_status(root, cp, job_id=ident, observed=30)
+        project_control.request("resume", root, now=30)
         request_path = next((root / "control-inbox").glob("*.json"))
         control = json.loads(request_path.read_text())
         claim = project_control.claim_request(request_path, root)
@@ -336,36 +368,46 @@ class GoalCheckpointTests(unittest.TestCase):
         self.assertEqual(first["status"], "accepted")
         recovered = process_checkpoint_controls(root, SESSION, 32, project_root=root)
         self.assertEqual(recovered[0]["status"], "duplicate")
-        self.assertEqual(recovered[0]["requeued"], 1)
+        self.assertNotIn("requeued", recovered[0])
         with project_requests.connect(inbox) as queue:
             state = queue.execute("SELECT state FROM owner_request WHERE id=?", (ident,)).fetchone()["state"]
-        self.assertEqual(state, "queued")
+        self.assertEqual(state, "checkpoint_paused")
+        self.assertEqual(select_dispatch_id(inbox, cp, SESSION, now=32), ident)
+        resumed = project_requests.take_request(inbox, ident, checkpoint_path=cp, now=32)
+        self.assertTrue(resumed["checkpoint_resumed"])
 
         # A fresh active step must not be dispatched as a second concurrent attempt.
         now = int(time.time())
         self.assertEqual(begin_step(checkpoint, ident, "step-a", session_id=SESSION, now=now)["status"], "started")
-        self.assertIsNone(select_dispatch_id(inbox, root / "checkpoint-state" / "goal-checkpoint.sqlite", SESSION))
+        self.assertIsNone(select_dispatch_id(inbox, cp, SESSION, now=now))
         self.assertFalse(checkpoint_suppressed(root, SESSION))
         checkpoint.close()
 
-    def test_reconcile_requeues_only_checkpoint_paused_rows_for_running_jobs(self):
+    def test_readonly_watcher_selects_same_checkpoint_paused_row_only_when_unpaused(self):
         isolated = TemporaryDirectory()
         self.addCleanup(isolated.cleanup)
         root = Path(isolated.name)
         inbox = root / "qq-inbox" / "requests.sqlite"
         inbox.parent.mkdir()
+        cp = checkpoint_db(root)
         ident = project_requests.submit_checkpoint_order(
-            inbox, root / "checkpoint-state" / "goal-checkpoint.sqlite", OWNER, SESSION, "owner original", "checkpointed", ["step-a"]
+            inbox, cp, OWNER, SESSION, "owner original", "checkpointed", ["step-a"], checkpoint_code=CHECKPOINT_CODE
         )
-        with project_requests.connect(inbox) as queue:
-            queue.execute("UPDATE owner_request SET state='checkpoint_paused' WHERE id=?", (ident,))
-        self.assertEqual(reconcile_checkpoint_orders(root, SESSION), 1)
-        self.assertEqual(reconcile_checkpoint_orders(root, SESSION), 0)
-        with project_requests.connect(inbox) as queue:
-            state = queue.execute("SELECT state FROM owner_request WHERE id=?", (ident,)).fetchone()["state"]
-        self.assertEqual(state, "queued")
-
-
+        project_requests.take_request(inbox, ident, checkpoint_path=cp, now=20)
+        checkpoint = connect(cp)
+        request_control(checkpoint, ident, "pause", session_id=SESSION, sequence=100, now=21)
+        project_requests.checkpoint_pause(inbox, ident, "paused", checkpoint_path=cp, now=21)
+        self.assertIsNone(select_dispatch_id(inbox, cp, SESSION, now=21))
+        request_control(checkpoint, ident, "resume", session_id=SESSION, sequence=200, now=22)
+        checkpoint.close()
+        inbox.chmod(0o444)
+        try:
+            self.assertEqual(select_dispatch_id(inbox, cp, SESSION, now=22), ident)
+            with project_requests.connect(inbox) as queue:
+                state = queue.execute("SELECT state FROM owner_request WHERE id=?", (ident,)).fetchone()["state"]
+            self.assertEqual(state, "checkpoint_paused")
+        finally:
+            inbox.chmod(0o600)
 
     def test_old_control_schema_backfills_session_and_still_rejects_conflicting_reuse(self):
         path = self.root / "legacy-checkpoint.sqlite"
@@ -475,21 +517,21 @@ class GoalCheckpointTests(unittest.TestCase):
         self.assertEqual(job_status(self.db, "job-1", session_id=SESSION, now=34)["state"], "paused")
         self.assertEqual(job_status(self.db, "job-2", session_id=SESSION, now=34)["state"], "running")
 
-    def test_duplicate_old_resume_after_newer_pause_does_not_requeue(self):
+    def test_duplicate_old_resume_after_newer_pause_does_not_enable_claim(self):
         isolated = TemporaryDirectory()
         self.addCleanup(isolated.cleanup)
         root = Path(isolated.name)
         inbox = root / "qq-inbox" / "requests.sqlite"
         inbox.parent.mkdir()
+        cp = checkpoint_db(root)
         ident = project_requests.submit_checkpoint_order(
-            inbox, checkpoint_db(root), OWNER, SESSION, "owner original", "checkpointed", ["step-a"]
+            inbox, cp, OWNER, SESSION, "owner original", "checkpointed", ["step-a"], checkpoint_code=CHECKPOINT_CODE
         )
-        checkpoint = connect(checkpoint_db(root))
+        checkpoint = connect(cp)
+        project_requests.take_request(inbox, ident, checkpoint_path=cp, now=19)
         request_control(checkpoint, ident, "pause", session_id=SESSION, sequence=100, now=20)
-        with project_requests.connect(inbox) as queue:
-            queue.execute("UPDATE owner_request SET state='claimed' WHERE id=?", (ident,))
-        project_requests.checkpoint_pause(inbox, ident, "paused before step-a")
-        publish_checkpoint_status(root, checkpoint_db(root), job_id=ident, observed=30)
+        project_requests.checkpoint_pause(inbox, ident, "paused before step-a", checkpoint_path=cp, now=20)
+        publish_checkpoint_status(root, cp, job_id=ident, observed=30)
         project_control.request("resume", root, now=30)
         request_path = next((root / "control-inbox").glob("*.json"))
         control = json.loads(request_path.read_text())
@@ -500,20 +542,26 @@ class GoalCheckpointTests(unittest.TestCase):
                                 token=control["token"], sequence=control["sequence"], now=31)
         self.assertEqual(first["status"], "accepted")
         recovered = process_checkpoint_controls(root, SESSION, 32, project_root=root)
-        self.assertEqual((recovered[0]["status"], recovered[0]["requeued"]), ("duplicate", 1))
+        self.assertEqual(recovered[0]["status"], "duplicate")
+        self.assertNotIn("requeued", recovered[0])
 
-        # The worker pauses again through a newer control. Replaying the older
-        # duplicate resume must not undo that newer pause or requeue the row.
-        with project_requests.connect(inbox) as queue:
-            queue.execute("UPDATE owner_request SET state='checkpoint_paused' WHERE id=?", (ident,))
+        # The worker is held again through a newer pause. Replaying the older
+        # duplicate resume must not make the same row selectable or claimable.
         newer = request_control(checkpoint, ident, "pause", session_id=SESSION, sequence=control["sequence"] + 1, now=40)
         self.assertEqual(newer["status"], "accepted")
         processing = root / "control-processing"
         processing.mkdir(exist_ok=True)
         (processing / filename).write_text(json.dumps(control), encoding="utf-8")
         replayed = process_checkpoint_controls(root, SESSION, 45, project_root=root)
-        self.assertEqual((replayed[0]["status"], replayed[0]["requeued"]), ("duplicate", 0))
-        self.assertIn("未重新排队", replayed[0]["detail"])
+        self.assertEqual(replayed[0]["status"], "duplicate")
+        self.assertNotIn("requeued", replayed[0])
+        self.assertIn("未恢复认领", replayed[0]["detail"])
+        with project_requests.connect(inbox) as queue:
+            state = queue.execute("SELECT state FROM owner_request WHERE id=?", (ident,)).fetchone()["state"]
+        self.assertEqual(state, "checkpoint_paused")
+        self.assertIsNone(select_dispatch_id(inbox, cp, SESSION, now=46))
+        with self.assertRaises(ValueError):
+            project_requests.take_request(inbox, ident, checkpoint_path=cp, now=46)
         with project_requests.connect(inbox) as queue:
             state = queue.execute("SELECT state FROM owner_request WHERE id=?", (ident,)).fetchone()["state"]
         self.assertEqual(state, "checkpoint_paused")
@@ -563,8 +611,10 @@ class GoalCheckpointTests(unittest.TestCase):
         self.assertIn("RuntimeDirectoryPreserve=restart", unit)
         dropin = (Path(__file__).resolve().parents[1] /
                   "deploy/systemd/pa-project-goal.service.d/checkpoint-watcher.conf").read_text()
+        self.assertIn("Environment=PA_GOAL_CHECKPOINT_CODE=@CHECKPOINT_CODE@", dropin)
         self.assertIn("@CHECKPOINT_CODE@/watch.py:/usr/local/lib/pa-project-goal/watch.py", dropin)
         self.assertIn("@CHECKPOINT_CODE@/pythonlib:/usr/local/lib/pa-project-goal/pythonlib", dropin)
+        self.assertNotIn("qq-inbox", "\n".join(line for line in unit.splitlines() if line.startswith("ReadWritePaths")))
 
     def test_uninstrumented_job_is_rejected_but_ordinary_dispatch_not_suppressed(self):
         # Remove the registered job file for this isolated check; without a fresh

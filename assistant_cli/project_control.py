@@ -14,7 +14,7 @@ TOKEN = re.compile(r"[0-9a-f]{16}")
 JOB = re.compile(r"[a-z0-9][a-z0-9:_.-]{2,127}")
 SESSION = re.compile(r"[0-9A-Za-z:_.-]{8,128}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
-BINDING_KEYS = {"job_id", "session_id", "spec_sha256", "created"}
+BINDING_KEYS = {"job_id", "namespace", "session_id", "spec_sha256", "created"}
 CONTROL_KEYS = {"action", "token", "requested", "sequence", "binding"}
 MAX_CONTROL_BYTES = 2048
 INVALID_KEEP = 32
@@ -91,7 +91,8 @@ def _read_json(path, max_age, now):
 def valid_binding(binding):
     if not isinstance(binding, dict) or set(binding) != BINDING_KEYS:
         return False
-    return (isinstance(binding["job_id"], str) and JOB.fullmatch(binding["job_id"]) is not None
+    return (binding["namespace"] == "pa-goal-checkpoint/v1"
+            and isinstance(binding["job_id"], str) and JOB.fullmatch(binding["job_id"]) is not None
             and isinstance(binding["session_id"], str) and SESSION.fullmatch(binding["session_id"]) is not None
             and isinstance(binding["spec_sha256"], str) and SHA256.fullmatch(binding["spec_sha256"]) is not None
             and type(binding["created"]) is int and binding["created"] > 0)

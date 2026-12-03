@@ -1,5 +1,6 @@
 """Attach-only project terminal watcher with content-free state and opt-in checkpoint control."""
 import argparse
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -9,9 +10,12 @@ import subprocess
 import time
 import sys
 
-if Path(__file__).resolve().parent.name == "deploy":
+service_pythonlib = Path(__file__).resolve().parent / "pythonlib"
+if service_pythonlib.is_dir():
+    sys.path.insert(0, str(service_pythonlib))
+elif Path(__file__).resolve().parent.name == "deploy":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from assistant_cli import project_control, goal_checkpoint
+from assistant_cli import checkpoint_exec, project_control, goal_checkpoint
 
 
 def run(args, *, check=True):
@@ -134,34 +138,21 @@ def process_checkpoint_controls(root, session, now, project_root=None):
                 job_id = goal_checkpoint.validate_binding(db, control["binding"], session_id=session)
                 outcome = goal_checkpoint.request_control(db, job_id, action, session_id=session,
                     token=token, sequence=control.get("sequence"), now=now)
-                requeued = 0
+                detail = outcome["detail"]
+                if outcome["status"] == "duplicate" and outcome.get("pause_requested"):
+                    detail += "已有更新的暂停生效；这个旧重复请求未恢复认领。"
                 if (action == "resume" and outcome["status"] in ("accepted", "duplicate", "already")
                         and outcome.get("state") == "running" and not outcome.get("pause_requested")):
-                    requeued = requeue_checkpoint_order(state_root, job_id)
-                detail = outcome["detail"]
-                if outcome["status"] == "duplicate" and not requeued and outcome.get("pause_requested"):
-                    detail += "已有更新的暂停生效；这个旧重复请求未重新排队。"
-                detail += "同一工单已重新排队。" if requeued else ""
+                    detail += "同一检查点工单保持原 ID；只有验证无暂停后才能由同 ID 原子认领。"
                 result = {"action": action, "token": token, "sequence": control.get("sequence", 0),
                           "status": outcome["status"], "detail": detail, "observed": now,
-                          "job_state": outcome.get("state"), "job_id": job_id, "requeued": requeued}
+                          "job_state": outcome.get("state"), "job_id": job_id}
         except (OSError, sqlite3.Error, ValueError) as exc:
             result = {"action": action, "token": token, "sequence": control.get("sequence", 0),
                       "status": "rejected", "detail": str(exc), "observed": now}
         project_control.complete_request(claim, root, result)
         results.append(result)
     return results
-
-
-def requeue_checkpoint_order(root, job_id):
-    inbox = root / "qq-inbox/requests.sqlite"
-    if not inbox.exists():
-        return 0
-    try:
-        from assistant_cli import project_requests
-        return project_requests.requeue_checkpoint(inbox, job_id)
-    except (OSError, sqlite3.Error):
-        return 0
 
 
 def checkpoint_suppressed(root, session):
@@ -175,64 +166,118 @@ def checkpoint_suppressed(root, session):
         return True
 
 
-def reconcile_checkpoint_orders(root, session):
-    """Idempotently requeue paused orders whose checkpoint is verifiably running again."""
-    checkpoint_db = checkpoint_path(root)
-    inbox = root / "qq-inbox/requests.sqlite"
-    if not checkpoint_db.exists() or not inbox.exists():
-        return 0
-    try:
-        from assistant_cli import project_requests
-        with goal_checkpoint.connect(checkpoint_db) as db:
-            rows = db.execute("""SELECT job_id FROM checkpoint_job WHERE session_id=? AND state IN ('running','done')
-                AND desired_pause=0""", (session,)).fetchall()
-        return sum(project_requests.requeue_checkpoint(inbox, row["job_id"]) for row in rows)
-    except (OSError, sqlite3.Error):
-        return 0
-
-
 def checkpoint_state(root, session):
     return checkpoint_snapshot(root, session)[1]
 
 
-def select_dispatch_id(inbox, checkpoint_db, session):
-    """Oldest queued order, skipping only orders whose own checkpoint is paused."""
+def _read_queue_candidates(inbox):
+    """Read bounded queue state only; never create, migrate or write the inbox."""
+    with sqlite3.connect(inbox.as_uri() + "?mode=ro", uri=True, timeout=2) as db:
+        db.row_factory = sqlite3.Row
+        has_identity = bool(db.execute("""SELECT 1 FROM sqlite_master
+            WHERE type='table' AND name='checkpoint_order_identity'""").fetchone())
+        if has_identity:
+            rows = db.execute("""SELECT o.id,o.state,i.job_id,i.namespace,i.session_id,i.spec_sha256,i.created
+                FROM owner_request o LEFT JOIN checkpoint_order_identity i ON i.request_id=o.id
+                WHERE o.state IN ('queued','checkpoint_paused') ORDER BY o.rowid LIMIT 20""").fetchall()
+        else:
+            rows = db.execute("""SELECT id,state,NULL namespace,NULL session_id,NULL spec_sha256,NULL created
+                FROM owner_request WHERE state IN ('queued','checkpoint_paused') ORDER BY rowid LIMIT 20""").fetchall()
+        return [dict(row) for row in rows]
+
+
+def _identity_from_queue_row(row):
+    if row.get("namespace") is None or row.get("job_id") != row["id"]:
+        return None
+    return {"job_id": row["job_id"], "namespace": row["namespace"], "session_id": row["session_id"],
+            "spec_sha256": row["spec_sha256"], "created": row["created"]}
+
+
+@dataclass(frozen=True)
+class SelectedOrder:
+    ident: str
+    checkpointed: bool
+
+
+def select_dispatch_order(inbox, checkpoint_db, session, *, allow_checkpointed=True, now=None):
+    """Choose one row using read-only queue access.
+
+    Ordinary queued rows keep the legacy behavior.  A bound checkpointed row is
+    selectable only when its exact queue-side identity matches durable checkpoint
+    state, the job is running, no pause is desired, and no active/unknown step is
+    recorded.  A checkpoint_paused row is therefore selected under the same ID;
+    the watcher never rewrites it to queued and never moves work to another row.
+    """
+    inbox = Path(inbox)
+    checkpoint_db = Path(checkpoint_db)
     if not inbox.exists():
         return None
+    checkpoint = None
     try:
-        with sqlite3.connect(inbox.as_uri() + "?mode=ro", uri=True, timeout=2) as db:
-            rows = db.execute("SELECT id FROM owner_request WHERE state='queued' ORDER BY rowid LIMIT 20").fetchall()
-        if not checkpoint_db.exists():
-            return rows[0][0] if rows else None
-        with goal_checkpoint.connect(checkpoint_db) as checkpoint:
-            for row in rows:
-                ident = row[0]
-                if re.fullmatch("[0-9a-f]{32}", ident) and not goal_checkpoint.job_suppressed(checkpoint, ident, session):
-                    return ident
-    except (OSError, sqlite3.Error):
+        rows = _read_queue_candidates(inbox)
+        if checkpoint_db.exists():
+            checkpoint = goal_checkpoint.connect_readonly(checkpoint_db)
+        for row in rows:
+            ident = row["id"]
+            state = row["state"]
+            identity = _identity_from_queue_row(row)
+            if identity is None:
+                if row.get("namespace") is not None:
+                    # A present but row-mismatched identity is corrupt/ambiguous,
+                    # never a downgrade to an ordinary uninstrumented order.
+                    continue
+                if state != "queued":
+                    continue
+                legacy_bound = False
+                if checkpoint is not None and re.fullmatch("[0-9a-f]{32}", ident):
+                    legacy_bound = bool(checkpoint.execute(
+                        "SELECT 1 FROM checkpoint_job WHERE job_id=? AND session_id=?",
+                        (ident, session)).fetchone())
+                if not legacy_bound:
+                    return SelectedOrder(ident, False)
+                # A legacy checkpointed row without structured queue identity is
+                # ambiguous and fail-closed; it is not treated as an ordinary row.
+                continue
+            if not allow_checkpointed or checkpoint is None:
+                continue
+            try:
+                goal_checkpoint.validate_claimable_binding(
+                    checkpoint, identity, session_id=session, now=now)
+            except (OSError, sqlite3.Error, ValueError):
+                continue
+            return SelectedOrder(ident, True)
+    except (OSError, sqlite3.Error, ValueError):
         return None
+    finally:
+        if checkpoint is not None:
+            checkpoint.close()
     return None
 
 
-def is_checkpoint_order(checkpoint_db, ident, session):
-    if not checkpoint_db.exists() or not re.fullmatch("[0-9a-f]{32}", ident):
-        return False
-    try:
-        with goal_checkpoint.connect(checkpoint_db) as db:
-            return bool(db.execute("SELECT 1 FROM checkpoint_job WHERE job_id=? AND session_id=?", (ident, session)).fetchone())
-    except (OSError, sqlite3.Error):
-        return False
+
+def select_dispatch_id(inbox, checkpoint_db, session, *, allow_checkpointed=True, now=None):
+    """ID-only lookup for diagnostics; dispatch must retain the validated kind."""
+    order = select_dispatch_order(inbox, checkpoint_db, session,
+                                  allow_checkpointed=allow_checkpointed, now=now)
+    return order.ident if order else None
 
 
-def dispatch_instruction(ident, checkpointed):
+def selected_dispatch_instruction(order, *, checkpoint_code=None, inbox=None, checkpoint_db=None):
+    return dispatch_instruction(order.ident, order.checkpointed, checkpoint_code=checkpoint_code,
+                                inbox=inbox, checkpoint_db=checkpoint_db)
+
+
+def dispatch_instruction(ident, checkpointed, *, checkpoint_code=None, inbox=None, checkpoint_db=None):
     if checkpointed:
-        return ("Owner QQ work order: run python3 -m assistant_cli.project_requests take " + ident
-            + ". Handle this opt-in checkpointed request in context now. Follow its quiet checkpoint instructions exactly; "
-            + "use checkpoint-pause if paused, and report finish or failed only for a final outcome. Then continue your goal.")
+        command = checkpoint_exec.take_command(checkpoint_code, inbox, checkpoint_db, ident)
+        return ("Owner QQ work order: run exactly this command line:\n" + command
+            + "\nHandle this opt-in checkpointed request in context now. Follow its quiet checkpoint instructions exactly; "
+            + "use checkpoint-pause only after a durable held checkpoint, and report finish or failed only for a final outcome. Then continue your goal.")
     return ("Owner QQ work order: run python3 -m assistant_cli.project_requests take " + ident
         + ". Handle this request in context now. Report a brief actual result on stdin to "
         + "python3 -m assistant_cli.project_requests finish " + ident
         + " (or failed with a reason), then continue your goal.")
+
 
 
 def activity(path, session):
@@ -305,12 +350,12 @@ def main():
                 control_results = process_checkpoint_controls(status.parent, args.session, now, project_root=root)
                 if control_results:
                     latest = control_results[-1]
-                    if any(result.get("requeued") for result in control_results):
+                    if any(result.get("action") == "resume" and result.get("status") in ("accepted", "duplicate", "already")
+                            and result.get("job_state") == "running" for result in control_results):
                         notified = ("", 0)
                     state.update(control_action=latest["action"], control_status=latest["status"], control_detail=latest["detail"])
                     if latest.get("job_state"):
                         state["checkpoint_state"] = latest["job_state"]
-                reconcile_checkpoint_orders(root, args.session)
                 suppressed = checkpoint_suppressed(root, args.session)
                 snapshot, current_checkpoint = checkpoint_snapshot(root, args.session, now=now)
                 if current_checkpoint:
@@ -335,14 +380,20 @@ def main():
                     state["state"] = "no_recent_activity"
                 inbox = root / "qq-inbox/requests.sqlite"
                 if accepts_guidance and "Goal paused" not in footer and inbox.exists():
-                    dispatch_id = select_dispatch_id(inbox, checkpoint_path(root), args.session)
-                    row = (dispatch_id,) if dispatch_id else None
-                    if row and (row[0] != notified[0] or now - notified[1] >= 300):
-                        # Send only a generated ID through the terminal. The original text
-                        # is data in the private inbox and cannot become terminal keystrokes.
-                        instruction = dispatch_instruction(row[0], is_checkpoint_order(checkpoint_path(root), row[0], args.session))
+                    code_dir = None
+                    try:
+                        candidate_code = checkpoint_exec.require_code_dir()
+                        if checkpoint_exec.layout_complete(candidate_code):
+                            code_dir = candidate_code
+                    except ValueError:
+                        code_dir = None
+                    order = select_dispatch_order(inbox, checkpoint_path(root), args.session,
+                                                  allow_checkpointed=code_dir is not None, now=now)
+                    if order and (order.ident != notified[0] or now - notified[1] >= 300):
+                        instruction = selected_dispatch_instruction(
+                            order, checkpoint_code=code_dir, inbox=inbox, checkpoint_db=checkpoint_path(root))
                         send(instruction)
-                        notified = (row[0], now)
+                        notified = (order.ident, now)
             else:
                 state["state"] = "unexpected_program"
         except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):

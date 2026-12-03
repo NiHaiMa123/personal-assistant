@@ -10,7 +10,7 @@ Environment=PA_PROJECT_PERMISSION_MODE=dangerous
 Environment=PYTHONPATH=/usr/local/lib/pa-project-goal/pythonlib
 Environment=PA_GOAL_CHECKPOINT=@ROOT@/checkpoint-state/goal-checkpoint.sqlite
 WorkingDirectory=@ROOT@/repo
-ExecStart=/usr/bin/python3 -B /usr/local/lib/pa-project-goal/watch.py @ROOT@ @SESSION@ @BINARY@ /run/pa-project-goal/status.json
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/pa-project-goal/watch.py @ROOT@ @SESSION@ @BINARY@ /run/pa-project-goal/status.json
 Restart=on-failure
 RestartSec=10
 RuntimeDirectory=pa-project-goal

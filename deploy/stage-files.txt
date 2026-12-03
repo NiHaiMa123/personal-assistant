@@ -223,7 +223,12 @@ tests/test_qq_delivery_recovery.py
 deploy/patch-goal-control-guard.py
 deploy/systemd/pa-project-goal.service.d/native-goal-guard.conf
 deploy/systemd/pa-project-goal.service.d/checkpoint-watcher.conf
+assistant_cli/checkpoint_exec.py
 assistant_cli/goal_checkpoint.py
+deploy/checkpoint_launcher.py
+deploy/build_checkpoint_code.py
+deploy/install-checkpoint-code.sh
 deploy/goal_checkpoint_oneshot.py
 docs/goal-checkpoint.md
 tests/test_goal_checkpoint.py
+tests/test_goal_deploy_shape.py

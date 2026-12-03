@@ -20,7 +20,7 @@ class ProjectControlTests(unittest.TestCase):
 
     def publish_binding(self, observed=None):
         observed = int(time.time()) if observed is None else observed
-        binding = {"job_id": "a" * 32, "session_id": "s" * 64,
+        binding = {"job_id": "a" * 32, "namespace": "pa-goal-checkpoint/v1", "session_id": "s" * 64,
                    "spec_sha256": "b" * 64, "created": 1}
         (self.root/"status.json").write_text(json.dumps(
             {"observed": observed, "state": "running", "checkpoint_state": "running",
@@ -97,7 +97,7 @@ class ProjectControlTests(unittest.TestCase):
 
     def valid_control(self, sequence=1000000000000000, token="1" * 16, requested=390):
         return {"action": "pause", "token": token, "requested": requested, "sequence": sequence,
-                "binding": {"job_id": "a" * 32, "session_id": "s" * 64,
+                "binding": {"job_id": "a" * 32, "namespace": "pa-goal-checkpoint/v1", "session_id": "s" * 64,
                             "spec_sha256": "b" * 64, "created": 1}}
 
     def test_malformed_sequence_expired_and_oversize_controls_are_quarantined_and_bounded(self):

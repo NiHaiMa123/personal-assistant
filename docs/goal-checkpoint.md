@@ -1,185 +1,237 @@
-# Opt-in checkpoint pause/resume for background work items
+# Opt-in checkpoint pause/resume deployment shape
 
-This candidate adds a cooperative checkpoint protocol. It is **not** evidence
-that an uninstrumented Devin Goal can be paused, and it is not a tmux-native
-pause. The real CLI check showed that Ctrl+C can cancel the current subprocess
-and leave an idle `Canceled` prompt; this candidate never uses Ctrl+C, SIGSTOP,
-`/goal resume`, or arbitrary terminal command injection for background Goal
-control. The watcher remains attach-only and must not spawn or respawn the
-terminal.
+This candidate provides cooperative pause/resume only for work orders that opt
+in to the local checkpoint protocol. It is **not** evidence that an arbitrary
+uninstrumented Devin Goal can be paused. It is not tmux-native pause and never
+uses Ctrl+C, SIGSTOP, `/goal resume`, or arbitrary terminal command injection.
+The watcher remains attach-only and must not spawn or respawn the terminal.
 
-## Checkpointed work-order model
+## Fixed checkpoint worker launcher
 
-A pausable work order is created with
-`assistant_cli.project_requests submit_checkpoint_order` or the equivalent CLI:
+Checkpointed work must not depend on the terminal's current working directory.
+The real background terminal can be running an older protected checkout in
+which `assistant_cli.goal_checkpoint` does not exist. Checkpointed dispatch and
+quiet worker instructions therefore use only a fixed versioned launcher:
 
-```sh
-python3 -m assistant_cli.project_requests \
-  --db PROJECT_ROOT/qq-inbox/requests.sqlite \
-  --checkpoint-db PROJECT_ROOT/checkpoint-state/goal-checkpoint.sqlite \
-  --owner-session QQ_OWNER_SESSION \
-  --goal-session EXACT_DEVIN_SESSION --original PRIVATE_ORIGINAL \
-  --task TASK_TEXT --steps step-a,step-b,step-c submit-checkpoint
+```text
+/usr/bin/python3 -I -B /opt/pa-goal-checkpoint/<version>/checkpoint_launcher.py ...
 ```
 
-The ordering and properties are:
+The versioned directory contains exactly:
 
-1. a random immutable 32-hex local job ID is preassigned;
-2. the same ID is used for the `owner_request` row and the checkpoint job;
-3. the owner-request row keeps the QQ/readback session, while the exact background
-   Devin CLI session ID and immutable step IDs are registered in
-   `checkpoint-state/goal-checkpoint.sqlite` before the order is queued;
-4. quiet checkpoint instructions are stored in the private work order. The
-   terminal still receives only the generated request ID, never the private
-   original text;
-5. owner-visible order readbacks redact the control session label. The exact
-   session remains only in private worker instructions, the private checkpoint
-   database, and the private watcher runtime snapshot.
+```text
+checkpoint_launcher.py
+checkpoint-manifest.json
+watch.py
+pythonlib/assistant_cli/__init__.py
+pythonlib/assistant_cli/checkpoint_exec.py
+pythonlib/assistant_cli/goal_checkpoint.py
+pythonlib/assistant_cli/project_control.py
+pythonlib/assistant_cli/project_requests.py
+```
 
-The worker must call `python3 -m assistant_cli.goal_checkpoint` immediately
-before and after every indivisible step. `begin` is the point where additional
-work can be refused; `complete` durably records the step result digest. A later
-resume uses the same job and session identity and `begin` returns
-`skipped_checkpointed` for completed steps.
+`checkpoint-manifest.json` binds the exact SHA-256 of every file. The launcher
+verifies the manifest before importing anything, inserts only the co-located
+`pythonlib` into `sys.path`, and exposes only the two worker tools named
+`checkpoint` and `requests`. It is not a general module runner and performs no
+`cat`/file-read action for user text. Python `-I -B` ignores `PYTHONPATH`,
+user site configuration, and the shadowing `assistant_cli` package that may
+exist in the terminal cwd.
 
-Pause is cooperative, not instantaneous freezing:
+Production installation must be root-owned and not group/other writable. Independently review and stage the exact pinned source into a root-owned directory with non-writable ancestors before running the installer. Never run installer code from a service-owned or changeable checkout as root. Build
+with `--require-root-owner`; the resulting launcher refuses to run if the
+layout is not root-owned. The scratch tests use the same digest-paired layout
+owned by the test user because the development account cannot create root-owned
+files; the production ownership check itself is tested as a negative fixture.
 
-- no active step: the job becomes `paused` immediately;
-- active step with a fresh heartbeat: the job becomes `waiting_to_pause` and
-  starts no later step after that step completes;
-- stale/missing heartbeat: the job fails closed as `unknown_step` rather than
-  claiming a safe pause;
-- a newer resume can cancel `waiting_to_pause` only while the active step still
-  has a fresh heartbeat.
+`deploy/install-checkpoint-code.sh` is the operator-only installer shape. It
+requires root, creates a new `/opt/pa-goal-checkpoint/<version>` directory,
+refuses to overwrite an existing version, copies the digest-manifested files,
+and sets root ownership/modes. It is not run by the watcher or by this
+repository test suite.
 
-A crash after a step's effects but before `complete` leaves `active_step`
-behind. Re-entering it returns `ambiguous_active`; resume refuses to blind-
-retry possible effects. Manual inspection is required before any future
-operator-only recovery procedure is added.
+Shell text sent to the worker is assembled with `shlex.join`. Queue and
+checkpoint database paths must be absolute. The only variable value in a
+checkpointed dispatch is the generated immutable 32-hex request/job ID. The
+private original text and task body remain rows in the private queue and are
+never sent as terminal keystrokes. Ordinary uninstrumented orders keep the
+existing `python3 -m assistant_cli.project_requests` instruction unchanged.
+
+## Checkpointed work-order and queue identity
+
+A pausable order is created with `submit_checkpoint_order` or the equivalent
+CLI. In addition to the older private quiet instructions, the queue database
+now has a structured sidecar table:
+
+```text
+checkpoint_order_identity(
+  request_id PRIMARY KEY,
+  job_id,
+  namespace,
+  session_id,
+  spec_sha256,
+  created
+)
+```
+
+The owner row and this sidecar row are inserted in one queue transaction. The
+namespace is exactly `pa-goal-checkpoint/v1`. The same immutable 32-hex ID is
+the owner request ID, sidecar request ID, and checkpoint job ID. Update/delete
+triggers make the sidecar immutable against accidental local rewrites; a
+present but mismatched row is corrupt/ambiguous and never downgrades the order
+to an ordinary uninstrumented row. This means the watcher and worker do not
+need to parse user text to decide whether a row is checkpointed.
+
+A submission first registers the immutable checkpoint job and then commits the
+queue row plus sidecar identity. A crash between those operations can leave an
+orphan checkpoint registration with no dispatchable queue row. That is
+deliberate fail-closed behavior; it never creates work under another ID. The
+orphan can still make owner-level control ambiguous because it is an unfinished
+checkpoint job, so an operator must inspect and retire it manually before
+registering another opt-in job for that session. This is part of the documented
+two-store limitation, not an automatic cleanup permission.
+
+The quiet instructions use the fixed launcher for `begin`, `complete`, and
+`checkpoint-pause`. Owner-visible readbacks still redact the exact session
+label. The exact session remains only in private instructions, private local
+state, and structured control bindings.
 
 ## Exact control binding
 
-The review-blocking retargeting case was: request pause while job A is active,
-let A finish, register job B for the same session, then have the watcher consume
-the old pause and accidentally pause B. Control requests therefore no longer
-mean “the currently active job”. They carry an immutable structural binding:
+Control requests do not mean “the currently active job”. They carry immutable
+structural identity:
 
 ```json
 {
   "job_id": "...",
+  "namespace": "pa-goal-checkpoint/v1",
   "session_id": "...",
   "spec_sha256": "...",
   "created": 0
 }
 ```
 
-The enqueue path copies this binding only from a fresh local watcher-written
-`status.json` snapshot (maximum age 30 seconds). That snapshot is structured
-SQLite state published by the watcher; it is not model output and not terminal
-screen text. If the snapshot is stale, missing, malformed, or ambiguous, no
-control file is written.
+The enqueue path copies that binding only from a fresh watcher-written
+structured `status.json` snapshot (maximum age 30 seconds), never model output
+or terminal screen text. Stale, missing, malformed, or ambiguous snapshots do
+not produce control files.
 
-The atomic control file is validated when scanned and again after the watcher
+Atomic control files are validated when scanned and again after the watcher
 wins the atomic claim. Filename, token, nanosecond sequence, schema, freshness,
-and binding must match exactly. The watcher then verifies the same immutable
-binding against the durable checkpoint database before calling the state
-machine. Consequences:
+namespace, and binding must match exactly. The watcher verifies the same
+binding against durable checkpoint SQLite state before invoking the state
+machine. Therefore a delayed pause bound to finished job A cannot pause job B
+in the same session. Legacy unbound files, changed identity, completed jobs,
+expired requests, and multiple unfinished jobs fail closed.
 
-- an old request bound to finished job A is applied to no other job; it is
-  rejected/recorded against A and cannot pause B;
-- changed job identity/specification, a missing job, a completed job, an expired
-  request, or multiple unfinished jobs for the same session are rejected;
-- legacy control files without a binding are invalid and can never be
-  redirected to a newer job;
-- the binding session label is internal control-plane data and is not copied
-  into user-visible project-control or order readback text.
+Token reuse is idempotent only for the exact same job/session/action/sequence;
+conflicting reuse is rejected. Old duplicate resume recovery cannot undo a
+newer pause. Runtime control files survive watcher restart, not a promised full
+machine reboot.
 
-Only one unfinished opt-in checkpoint job per session is supported by the
-owner-level pause/resume control. Multiple unfinished jobs are ambiguous and
-control is rejected rather than guessing.
+## Pause, hold, resume, and same-row claim
 
-## Race, malformed input, expiry, and restart behavior
+Pause remains cooperative:
 
-Owner pause/resume requests are independent atomic inbox files, not a shared
-`control.json`. The watcher atomically claims each request and writes a durable
-processed result. A claimed but unfinished request remains in
-`control-processing` and is reprocessed after watcher restart; the checkpoint
-token dedupes a partially applied first attempt. SQLite `BEGIN IMMEDIATE`
-serializes concurrent writers.
+- no active step: the checkpoint becomes `paused`;
+- active step with fresh heartbeat: it becomes `waiting_to_pause` and starts no
+  later step after that step completes;
+- stale/missing heartbeat: it fails closed as `unknown_step`;
+- a crash after effects but before `complete` remains `ambiguous_active` /
+  `unknown_step` and requires manual inspection.
 
-Requests use `(sequence, token)` ordering. A late older request is marked
-`superseded` and cannot undo a newer request. Repeating a token is a duplicate
-only when job ID, session ID, action, and sequence all match the recorded use;
-any different reuse is rejected. In particular, recovery of an old duplicate
-resume reconciles the paused order back to `queued` only while the checkpoint
-is still verifiably running with no newer pause. If a newer pause has since
-landed, the duplicate is recorded but does not requeue work.
+When the worker observes `paused` before a new indivisible step, it invokes the
+fixed `requests ... checkpoint-pause` command. That command is a hold receipt,
+not a way to invent a pause. It validates the exact queue sidecar identity
+against the durable checkpoint database and requires `paused`, no active step,
+and a still-held pause before atomically changing the same claimed row to
+`checkpoint_paused`. If validation fails, the row remains claimed rather than
+hiding uncertainty.
 
-Malformed JSON, malformed filenames, filename/sequence/token mismatches,
-oversize input, future requests, and expired requests are not interpreted.
-They are moved to a bounded `control-invalid` quarantine (32 entries) instead
-of remaining as an unbounded expired queue. JSON input is read with a fixed
-limit plus one byte; it is never fully read or truncated before the size check.
-Processed control results are also retention-capped. The runtime files are
-control metadata only and contain no private order text.
+The watcher never writes the owner queue. In particular it no longer rewrites a
+`checkpoint_paused` row back to `queued` and never moves work to another row.
+After a resume changes durable checkpoint state to running/no-pause, the
+watcher's read-only queue scan may select the **same** `checkpoint_paused` row
+when all of these hold:
 
-The checkpoint database is forced to mode `0600`. Control inbox state lives in
-the watcher runtime directory and is preserved across a service restart by
-`RuntimeDirectoryPreserve=restart`; preservation across a full machine reboot
-is not claimed.
+1. the queue sidecar identity exists;
+2. namespace/session/spec/creation exactly match checkpoint SQLite state;
+3. the effective checkpoint state is `running`;
+4. `desired_pause` is false;
+5. no active or unknown step is recorded.
 
-## Queue behavior
+The fixed worker `take` command then uses `BEGIN IMMEDIATE` on the queue and
+updates only `WHERE id=<same id> AND state='checkpoint_paused'` (or `queued`
+for a first claim). It validates exact checkpoint identity and durable
+no-pause state before and after the queue update inside that queue transaction.
+A duplicate claim loses atomically. A stale printed dispatch after a newer
+pause fails closed and leaves the row `checkpoint_paused`.
 
-Uninstrumented orders do not become pausable. Without a fresh unique checkpoint
-binding, pause/resume is rejected before entering the watcher inbox. Dispatch
-selection skips only a queued row whose own matching checkpoint job is paused
-or has an active step; ordinary queued orders remain dispatchable. The watcher
-also reconciles a `checkpoint_paused` row back to `queued` when its own
-checkpoint is verifiably running or complete; this is idempotent and does not
-retry completed steps. Generic nudges remain suppressed while any checkpoint
-job is paused or ambiguous because those nudges address the whole background
-Goal.
+### Two-SQLite-store limit
 
-## Persistent state and production-boundary observation
+The queue and checkpoint databases remain separate SQLite stores. There is no
+way for the worker to make one fully atomic cross-store transaction without
+granting it checkpoint write coupling or redesigning the storage. The candidate
+therefore deliberately uses selective fail-closed behavior:
 
-Read-only inspection on the VPS showed that the currently mounted production
-watcher differs from the repository watcher: `pa-project-goal.service` uses a
-drop-in bind mount from
-`/opt/pa-project-goal-guard/7e82988ea5c936103d2226102b40afa5989e8aef/dot-attach-watch-guarded.py`
-onto `/usr/local/lib/pa-project-goal/dot-attach-watch.py`, with
-`ProtectSystem=strict` and no project-root `ReadWritePaths`. That production
-service was not modified or restarted.
+- queue claiming is atomic with respect to all queue writers;
+- exact identity/no-pause validation occurs before the queue update and again
+  before commit;
+- if a pause lands in the tiny residual window after commit, the claim itself
+  has no external side effect and `begin_step` is still the final mandatory
+  gate before real work;
+- held, active, unknown, missing, mismatched, or ambiguous state refuses the
+  claim rather than retrying possible effects.
 
-The candidate therefore uses a dedicated persistent state path, not the whole
-project root:
+This is the safe conservative shape for the existing two-store deployment. A
+single transactional store or a separately authorized checkpoint-claim service
+would be required to eliminate the residual race entirely.
+
+## Dispatch selection and ordinary orders
+
+The watcher reads the queue with SQLite `mode=ro`. It does not create or
+migrate the queue and does not write it. Ordinary queued rows retain legacy
+oldest-first behavior. A bound checkpointed row that is missing exact identity,
+held, active, unknown, or incomplete is skipped. A legacy checkpointed row
+without structured sidecar identity is ambiguous and is not mistaken for an
+ordinary row. Ordinary rows behind a held checkpoint row remain dispatchable.
+
+Checkpointed rows are dispatch candidates only when the fixed code layout is
+complete and digest-valid. If `PA_GOAL_CHECKPOINT_CODE` is absent or invalid,
+they fail closed while ordinary rows remain unchanged. Generic Goal-wide nudges
+remain suppressed while checkpoint state is paused or uncertain.
+
+## Persistent state and systemd boundary
+
+The watcher still uses:
 
 ```text
-PROJECT_ROOT/checkpoint-state/goal-checkpoint.sqlite
-```
-
-The rendered service sets `PA_GOAL_CHECKPOINT` to that exact file and grants
-only:
-
-```text
+ProtectSystem=strict
 ReadWritePaths=@ROOT@/checkpoint-state
 ```
 
-It does **not** grant `ReadWritePaths=@ROOT@`. The runtime status/control
-directory remains `/run/pa-project-goal`. Because the production root-owned
-`/var/lib` state directory could not be confirmed as writable without making a
-change, the minimal locally available candidate is a new sibling directory of
-`repo` inside the existing nonroot project tree, owned by the same `pa-brain`
-service UID and mode `0700`. This is still broader than a separate service UID;
-do not expand permissions if a future operator can instead provision a dedicated
-UID/path such as `/var/lib/pa-goal-checkpoint` with mode `0700`.
+It deliberately does **not** receive write access to `qq-inbox`, the whole
+project root, or unrelated paths. The runtime control directory remains the
+existing `/run/pa-project-goal` runtime directory. The checkpoint database is
+mode `0600` in a dedicated `0700` `checkpoint-state` directory.
 
-For code isolation, deployment should copy the reviewed watcher and the small
-required `assistant_cli` subset into a versioned read-only directory such as
-`/opt/pa-project-goal-checkpoint/<sha>/`, then project it into the service as
-`/usr/local/lib/pa-project-goal/pythonlib` and exactly one reviewed watcher
-file. Do not use the mutable project checkout as the service Python library.
-The existing QQ/Telegram/model ingress and the loose handoff boundary are not
-expanded; the watcher still sends only generated request IDs to the terminal.
+The checkpoint watcher drop-in also sets:
+
+```text
+Environment=PA_GOAL_CHECKPOINT_CODE=@CHECKPOINT_CODE@
+BindReadOnlyPaths=@CHECKPOINT_CODE@/watch.py:/usr/local/lib/pa-project-goal/watch.py @CHECKPOINT_CODE@/pythonlib:/usr/local/lib/pa-project-goal/pythonlib
+```
+
+The root-owned versioned code directory therefore supplies exactly the reviewed
+watcher and small Python module subset. The watcher itself also runs with
+Python `-I -B` and bootstraps only its sibling `pythonlib` when installed in
+that shape. The mutable project checkout is not the service Python library and
+is not needed by the checkpoint worker launcher.
+
+A dedicated future service UID/path such as `/var/lib/pa-goal-checkpoint` would
+be stronger than the same-`pa-brain` project-tree state path. Do not expand
+permissions to work around that; provision the narrow ownership deliberately if
+and when an operator approves it.
 
 ## Validation
 
@@ -189,46 +241,63 @@ Focused validation is synthetic/disposable only:
 python3 -m unittest \
   tests.test_goal_checkpoint \
   tests.test_project_control \
-  tests.test_project_requests -q
+  tests.test_project_requests \
+  tests.test_goal_deploy_shape -q
 python3 -m deploy.goal_checkpoint_oneshot
 ```
 
-The fixture covers waiting-to-pause, checkpointed resume, delayed retargeting,
-legacy unbound rejection, exact binding corruption/ambiguity, token reuse,
-duplicate old resume after a newer pause, malformed/oversize/expired controls,
-duplicate and racing requests, out-of-order suppression, commit/pause racing,
-stale active-step refusal, restart recovery, split runtime/project roots,
-ordinary-order passthrough, user-visible session redaction, and the intended
-CLI entry points. It creates no real Goal and touches no production terminal.
+The deployment-shape fixture covers:
 
-## Operator deployment plan (not performed here)
+- launcher execution from an old cwd containing a shadowing `assistant_cli`;
+- path quoting with spaces;
+- digest-paired module verification and tamper rejection;
+- the production root-ownership marker as a negative nonroot fixture;
+- read-only watcher selection of `checkpoint_paused` rows;
+- pause → completed step held → resume → same immutable ID claimed;
+- duplicate claim refusal;
+- watcher restart/duplicate control recovery without queue rewrite;
+- stale dispatch refusal after a newer pause;
+- active/unknown and mismatched identity refusal;
+- baseline ordinary uninstrumented order selection and instruction shape.
 
-This repository candidate is not installed. A later operator deployment should
-be reversible and use a disposable acceptance fixture first:
+No test contacts QQ, production systemd, production queue state, credentials,
+a phone, or a real production terminal.
 
-1. build the normal staging bundle and verify it in a scratch directory;
-2. copy the current deployed watcher, code projection, and systemd unit/drop-ins
-   to timestamped backups; reconcile any existing watcher bind-mount drop-in
-   (including the older native-goal guard) so exactly one reviewed watcher
-   implementation is active;
-3. install the reviewed watcher and required Python modules into a versioned
-   read-only checkpoint code directory, render
-   `pa-project-goal.service.d/checkpoint-watcher.conf` with that directory as
-   `@CHECKPOINT_CODE@`, and project the module subset as
-   `/usr/local/lib/pa-project-goal/pythonlib` for this service only;
-4. create `PROJECT_ROOT/checkpoint-state` as a new dedicated directory owned by
-   the service user with mode `0700`; do not reuse QQ, runtime, repository, or
-   other in-use directories;
-5. render the candidate unit with `PA_GOAL_CHECKPOINT` pointing at the exact
-   database file and only `ReadWritePaths=@ROOT@/checkpoint-state`;
-6. run `systemd-analyze verify` on the rendered unit, then reload systemd and
-   restart only `pa-project-goal.service` after disposable acceptance passes;
-7. confirm ordinary status and one ordinary synthetic uninstrumented queue row
-   still work;
-8. rollback by restoring the backed-up watcher/code projection/unit,
-   daemon-reloading, and restarting the same watcher service. Do not delete
-   `checkpoint-state/goal-checkpoint.sqlite`; it is the audit record needed to
-   avoid blind retries.
+## Operator rollout plan (not performed here)
+
+1. choose the reviewed commit SHA as `<sha>` and build the normal staging
+   bundle; run the goal-checkpoint oneshot from the extracted bundle;
+2. on the target host, as root, run:
+
+   ```sh
+   sh ROOT_STAGED_SOURCE/deploy/install-checkpoint-code.sh ROOT_STAGED_SOURCE /opt/pa-goal-checkpoint/<full-40-character-sha>
+   ```
+
+   The installer must refuse if the versioned directory already exists. Do not
+   mutate an old version in place;
+3. verify `/opt/pa-goal-checkpoint/<sha>` is root-owned, files are mode `0444`,
+   directories `0755`, and `checkpoint-manifest.json` matches the reviewed
+   files;
+4. create or verify `PROJECT_ROOT/checkpoint-state` as a dedicated directory
+   owned by the watcher service user with mode `0700`; do not reuse QQ,
+   repository, runtime, or other in-use directories;
+5. render the checkpoint watcher drop-in with
+   `@CHECKPOINT_CODE@=/opt/pa-goal-checkpoint/<sha>` so the service uses the
+   fixed watcher/pythonlib and exports `PA_GOAL_CHECKPOINT_CODE`;
+6. render the base unit with `PA_GOAL_CHECKPOINT` pointing to the exact SQLite
+   file and only `ReadWritePaths=@ROOT@/checkpoint-state`; do not grant the
+   queue or project root;
+7. reconcile older watcher bind-mount drop-ins so exactly one reviewed watcher
+   implementation is active; keep attach-only/no-respawn behavior;
+8. configure whichever operator-only submission path creates checkpointed
+   orders with the same `PA_GOAL_CHECKPOINT_CODE` or pass `--checkpoint-code`
+   explicitly. Ordinary QQ ingress does not need this variable;
+9. run `systemd-analyze verify` on the rendered unit, test one synthetic
+   ordinary order and one disposable checkpointed order, then reload/restart
+   only the watcher after acceptance;
+10. rollback by restoring the previous watcher projection/unit and restarting
+    the same watcher. Do not delete checkpoint SQLite state; it is audit state
+    needed to avoid blind retries.
 
 ## Disposable native CLI acceptance plan (future)
 
@@ -236,31 +305,31 @@ Do not run this against production. With owner approval, use a temporary
 project root, temporary tmux socket, disposable Git checkout, and a real Devin
 CLI session operating only on synthetic files:
 
-1. start the real CLI manually in tmux (the watcher remains attach-only and
-   must not spawn/respawn it);
-2. submit a checkpointed order with three harmless file-writing steps;
-3. request pause while step two is running and verify status says
-   `waiting_to_pause`, not paused;
-4. let step two finish; verify step three does not start and the same request
-   becomes `checkpoint_paused`;
-5. restart only the watcher process and verify durable state survives;
-6. request resume; verify the same request ID is requeued, the completed steps
-   report `skipped_checkpointed`, and step three runs once;
-7. repeat with duplicate and reversed pause/resume submissions;
-8. reproduce delayed binding explicitly: request pause for job A, finish A,
-   register B for the same session, consume the old request, and verify B is
-   not paused;
-9. crash the worker inside a step before `complete`; verify resume refuses as
-   `unknown_step`/`ambiguous_active` and no retry occurs;
-10. inspect terminal input/screen evidence sufficient to show no Ctrl+C,
-    SIGSTOP, `/goal resume`, or arbitrary command feed was used;
-11. run a control case with an ordinary uninstrumented order and verify control
-    is rejected while ordinary queue behavior remains unchanged.
+1. start the real CLI manually in tmux; the watcher must not spawn/respawn it;
+2. install the versioned launcher in a scratch root-owned or user-owned test
+   layout as appropriate to the fixture;
+3. submit a checkpointed order with harmless file-writing steps;
+4. verify initial dispatch contains only the fixed command and generated ID;
+5. pause during an active step, observe `waiting_to_pause`, complete it, and
+   verify the row becomes `checkpoint_paused` without starting the next step;
+6. make the queue read-only to the watcher and verify it still selects the same
+   `checkpoint_paused` ID only after durable resume;
+7. test duplicate take, watcher restart recovery, a newer pause racing a stale
+   printed resume dispatch, and unknown active-step refusal;
+8. verify completed steps report `skipped_checkpointed` and effects happen once;
+9. verify ordinary uninstrumented dispatch remains unchanged;
+10. inspect evidence sufficient to show no Ctrl+C, SIGSTOP, `/goal resume`, or
+    arbitrary command feed was used.
 
-Only after those observations may the capability be described as accepted for
-**instrumented** checkpoint jobs. It still must not be described as a generic
-pause primitive for arbitrary existing Goals.
+Only then may the capability be described as accepted for instrumented
+checkpoint jobs. It still is not a generic pause primitive for existing Goals.
 
-## Native CLI pilot evidence
+## Prior native CLI pilot evidence
 
-A disposable real Devin CLI session ran the same three-step fixture twice under the same job and native session. Step two accepted the pause request while it was running; the pending third step did not begin until the same checkpoint was resumed. Both completed steps reported skips and step three ran exactly once. The observer functions were exercised in separate processes. This is not a production daemon or QQ transport acceptance, and does not promise that a running indivisible step can be frozen.
+A disposable real Devin CLI session previously ran the cooperative checkpoint
+fixture twice under the same job and native session. Step two accepted pause
+while running; the pending third step did not begin until the same checkpoint
+resumed. Both completed steps reported skips and step three ran exactly once.
+That pilot did not test this deployment-shape integration, production daemon
+behavior, QQ transport, root-owned launcher installation, or the read-only
+watcher queue boundary.

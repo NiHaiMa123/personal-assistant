@@ -15,6 +15,7 @@ from uuid import uuid4
 ID = re.compile(r"[a-z0-9][a-z0-9:_.-]{2,127}")
 SESSION = re.compile(r"[0-9A-Za-z:_.-]{8,128}")
 STATES = {"running", "waiting_to_pause", "paused", "done", "unknown_step"}
+NAMESPACE = "pa-goal-checkpoint/v1"
 
 
 def connect(path):
@@ -24,7 +25,7 @@ def connect(path):
     db.row_factory = sqlite3.Row
     db.executescript("""
     CREATE TABLE IF NOT EXISTS checkpoint_job(
-        job_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, spec_sha256 TEXT NOT NULL,
+        job_id TEXT PRIMARY KEY, namespace TEXT NOT NULL, session_id TEXT NOT NULL, spec_sha256 TEXT NOT NULL,
         state TEXT NOT NULL, desired_pause INTEGER NOT NULL DEFAULT 0,
         active_step TEXT, heartbeat INTEGER, created INTEGER NOT NULL, updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS checkpoint_step(
@@ -36,6 +37,10 @@ def connect(path):
         status TEXT NOT NULL, detail TEXT NOT NULL, processed INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS checkpoint_control_job ON checkpoint_control(job_id,sequence);
     """)
+    job_columns = {row[1] for row in db.execute("PRAGMA table_info(checkpoint_job)")}
+    if "namespace" not in job_columns:
+        db.execute("ALTER TABLE checkpoint_job ADD COLUMN namespace TEXT NOT NULL DEFAULT 'pa-goal-checkpoint/v1'")
+        db.commit()
     columns = {row[1] for row in db.execute("PRAGMA table_info(checkpoint_control)")}
     if "session_id" not in columns:
         db.execute("ALTER TABLE checkpoint_control ADD COLUMN session_id TEXT NOT NULL DEFAULT ''")
@@ -49,6 +54,14 @@ def connect(path):
     except OSError:
         db.close()
         raise
+    return db
+
+
+def connect_readonly(path):
+    """Open durable checkpoint state without creating, migrating or writing it."""
+    path = Path(path).absolute()
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+    db.row_factory = sqlite3.Row
     return db
 
 
@@ -69,13 +82,15 @@ def register_job(db, job_id, session_id, steps, now=None):
     spec = _spec(steps)
     db.execute("BEGIN IMMEDIATE")
     with db:
-        row = db.execute("SELECT session_id,spec_sha256 FROM checkpoint_job WHERE job_id=?", (job_id,)).fetchone()
+        row = db.execute("SELECT namespace,session_id,spec_sha256 FROM checkpoint_job WHERE job_id=?", (job_id,)).fetchone()
         if row:
-            if (row["session_id"], row["spec_sha256"]) != (session_id, spec):
+            if (row["namespace"], row["session_id"], row["spec_sha256"]) != (NAMESPACE, session_id, spec):
                 raise ValueError("job ID is immutable and cannot be reused")
             return {"status": "already_registered", "job_id": job_id}
-        db.execute("INSERT INTO checkpoint_job VALUES(?,?,?,?,0,NULL,NULL,?,?)",
-                   (job_id, session_id, spec, "running", now, now))
+        db.execute("""INSERT INTO checkpoint_job
+            (job_id,namespace,session_id,spec_sha256,state,desired_pause,active_step,heartbeat,created,updated)
+            VALUES(?,?,?,?,?,0,NULL,NULL,?,?)""",
+                   (job_id, NAMESPACE, session_id, spec, "running", now, now))
         db.executemany("INSERT INTO checkpoint_step VALUES(?,?,'pending',NULL,NULL)",
                        [(job_id, step) for step in steps])
     return {"status": "registered", "job_id": job_id, "steps": len(steps)}
@@ -177,15 +192,17 @@ def identity_binding(db, job_id, *, session_id):
     job = _job(db, job_id)
     if job["session_id"] != session_id:
         raise ValueError("checkpoint session identity does not match")
-    return {"job_id": job["job_id"], "session_id": job["session_id"],
+    namespace = job["namespace"] if "namespace" in job.keys() else NAMESPACE
+    return {"job_id": job["job_id"], "namespace": namespace, "session_id": job["session_id"],
             "spec_sha256": job["spec_sha256"], "created": job["created"]}
 
 
 def validate_binding(db, binding, *, session_id):
     """Fail closed unless a control file binding exactly matches durable identity."""
-    if not isinstance(binding, dict) or set(binding) != {"job_id", "session_id", "spec_sha256", "created"}:
+    if not isinstance(binding, dict) or set(binding) != {"job_id", "namespace", "session_id", "spec_sha256", "created"}:
         raise ValueError("控制请求缺少精确的 checkpoint 绑定；旧版无身份请求不能重定向。")
-    if (not _valid_id(binding["job_id"]) or not isinstance(binding["session_id"], str)
+    if (binding["namespace"] != NAMESPACE
+            or not _valid_id(binding["job_id"]) or not isinstance(binding["session_id"], str)
             or SESSION.fullmatch(binding["session_id"]) is None
             or not isinstance(binding["spec_sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", binding["spec_sha256"]) is None
             or type(binding["created"]) is not int or binding["created"] <= 0):
@@ -195,6 +212,34 @@ def validate_binding(db, binding, *, session_id):
     if binding != expected:
         raise ValueError("控制请求绑定的 checkpoint 工作项身份已变化或不匹配，拒绝执行。")
     return job["job_id"]
+
+
+def validate_claimable_binding(db, binding, *, session_id, now=None):
+    """Require exact identity plus a durable unpaused, non-active running state.
+
+    This is the checkpoint-side precondition for claiming either an initial
+    queued checkpointed row or the same checkpoint_paused row after resume.
+    """
+    validate_binding(db, binding, session_id=session_id)
+    status = job_status(db, binding["job_id"], session_id=session_id, now=now)
+    if status["active_step"] is not None or status["state"] == "unknown_step":
+        raise ValueError("checkpoint step state is active or unknown; refusing to claim possible side effects")
+    if status["pause_requested"] or status["state"] in ("waiting_to_pause", "paused"):
+        raise ValueError("durable checkpoint pause is still held; refusing stale resume claim")
+    if status["state"] != "running":
+        raise ValueError("checkpoint job is not in a durable running no-pause state")
+    return True
+
+
+def validate_pause_hold(db, binding, *, session_id, now=None):
+    """Require exact identity plus a fully held checkpoint before queueing a hold."""
+    validate_binding(db, binding, session_id=session_id)
+    status = job_status(db, binding["job_id"], session_id=session_id, now=now)
+    if status["active_step"] is not None or status["state"] == "unknown_step":
+        raise ValueError("checkpoint step state is active or unknown; refusing to mark the order held")
+    if not status["pause_requested"] or status["state"] != "paused":
+        raise ValueError("checkpoint pause is not durably held; refusing stale pause state")
+    return True
 
 
 def begin_step(db, job_id, step_id, *, session_id, now=None):
