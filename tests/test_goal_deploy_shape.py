@@ -13,7 +13,7 @@ from assistant_cli import goal_checkpoint, project_control, project_requests
 from assistant_cli.checkpoint_exec import launcher_command, layout_complete, take_command
 from deploy.build_checkpoint_code import build
 from deploy.project_goal_watch import (
-    dispatch_instruction, process_checkpoint_controls, select_dispatch_id,
+    dispatch_allowed, dispatch_instruction, process_checkpoint_controls, select_dispatch_id,
     select_dispatch_order, selected_dispatch_instruction,
 )
 
@@ -265,6 +265,29 @@ class GoalDeployShapeTests(unittest.TestCase):
             thread.join()
         self.assertEqual(sorted(kind for kind, _ in outcomes), ["ok", "rejected"])
         self.assertEqual(self.queue_state(inbox, ident), "claimed")
+
+    def test_dispatch_only_in_idle_editor_without_same_loop_control_or_hold(self):
+        ready = dict(editor_ready=True, state="idle", controls_processed=(), checkpoint_suppressed=False)
+        self.assertTrue(dispatch_allowed(**ready))
+        for unavailable in [
+            dict(editor_ready=False), dict(state="running"), dict(state="processing"),
+            dict(state="paused"), dict(state="waiting_permission"),
+            dict(controls_processed=({"action": "resume", "status": "accepted"},)),
+            dict(checkpoint_suppressed=True),
+        ]:
+            with self.subTest(unavailable=unavailable):
+                self.assertFalse(dispatch_allowed(**dict(ready, **unavailable)))
+
+    def test_invalid_legacy_row_id_is_not_dispatched(self):
+        inbox = self.root / "requests.sqlite"
+        cp = self.root / "unused.sqlite"
+        ident = project_requests.submit(inbox, SESSION, "ordinary", "ordinary")
+        invalid = "not a generated id"
+        with sqlite3.connect(inbox) as db:
+            db.execute("UPDATE owner_request SET id=? WHERE id=?", (invalid, ident))
+        self.assertIsNone(select_dispatch_order(inbox, cp, SESSION))
+        with self.assertRaisesRegex(ValueError, "invalid generated"):
+            dispatch_instruction(invalid, False)
 
     def test_checkpoint_type_cannot_downgrade_after_readonly_selection(self):
         project = self.root / "type race"

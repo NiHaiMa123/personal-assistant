@@ -219,6 +219,8 @@ def select_dispatch_order(inbox, checkpoint_db, session, *, allow_checkpointed=T
             checkpoint = goal_checkpoint.connect_readonly(checkpoint_db)
         for row in rows:
             ident = row["id"]
+            if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident):
+                continue
             state = row["state"]
             identity = _identity_from_queue_row(row)
             if identity is None:
@@ -229,7 +231,7 @@ def select_dispatch_order(inbox, checkpoint_db, session, *, allow_checkpointed=T
                 if state != "queued":
                     continue
                 legacy_bound = False
-                if checkpoint is not None and re.fullmatch("[0-9a-f]{32}", ident):
+                if checkpoint is not None:
                     legacy_bound = bool(checkpoint.execute(
                         "SELECT 1 FROM checkpoint_job WHERE job_id=? AND session_id=?",
                         (ident, session)).fetchone())
@@ -262,12 +264,19 @@ def select_dispatch_id(inbox, checkpoint_db, session, *, allow_checkpointed=True
     return order.ident if order else None
 
 
+def dispatch_allowed(*, editor_ready, state, controls_processed, checkpoint_suppressed):
+    """Preserve the live attach-only observer's idle and exclusive control boundary."""
+    return bool(editor_ready and state == "idle" and not controls_processed and not checkpoint_suppressed)
+
+
 def selected_dispatch_instruction(order, *, checkpoint_code=None, inbox=None, checkpoint_db=None):
     return dispatch_instruction(order.ident, order.checkpointed, checkpoint_code=checkpoint_code,
                                 inbox=inbox, checkpoint_db=checkpoint_db)
 
 
 def dispatch_instruction(ident, checkpointed, *, checkpoint_code=None, inbox=None, checkpoint_db=None):
+    if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident):
+        raise ValueError("invalid generated work order ID")
     if checkpointed:
         command = checkpoint_exec.take_command(checkpoint_code, inbox, checkpoint_db, ident)
         return ("Owner QQ work order: run exactly this command line:\n" + command
@@ -317,8 +326,6 @@ def main():
         mux("send-keys", "-t", target, "-l", command)
         time.sleep(0.5)
         mux("send-keys", "-t", target, "Enter")
-    activate = False
-    nudged = 0
     notified = ("", 0)
     while True:
         now = int(time.time())
@@ -338,15 +345,17 @@ def main():
                 footer = "\n".join(screen.strip().splitlines()[-5:])
                 ready = ("Ask Devin to build" in footer and "SWE-2.1 Max" in footer
                          and not re.search(r"confirm|allow once|permission required", footer, re.I))
-                accepts_guidance = (ready or "❭ Guide Devin while it works" in footer) and "SWE-2.1 Max" in footer
                 running = "Goal running" in footer
                 paused = "Goal paused" in footer
                 state["state"] = "paused" if paused else "running" if running else "idle"
-                if "Approval required" in screen and "confirm" in footer:
+                if re.search(r"confirm|allow once|permission required", footer, re.I) or "Approval required" in footer:
                     state["state"] = "waiting_permission"
-                    accepts_guidance = ready = False
-                elif not running and not paused and "❭ Guide Devin while it works" in footer:
+                    ready = False
+                elif not running and not paused and ("❭ Guide Devin while it works" in footer
+                        or "Thinking" in "\n".join(screen.splitlines()[-12:])):
                     state["state"] = "processing"
+                if state["state"] == "idle" and not ready:
+                    state["state"] = "editor_busy"
                 control_results = process_checkpoint_controls(status.parent, args.session, now, project_root=root)
                 if control_results:
                     latest = control_results[-1]
@@ -364,22 +373,14 @@ def main():
                     state["checkpoint_job"] = snapshot
                 if suppressed:
                     state["checkpoint_suppressed"] = True
-                if running:
-                    activate = False
-                if activate and ready and not running and not suppressed:
-                    send("/goal Continue the open deliveries in docs/devin-goal.md from the last committed checkpoint. Make the next concrete code change.")
-                    activate = False
-                elif not suppressed and empty >= 2 and state["state"] not in ("waiting_permission", "paused"):
+                if running and not suppressed and empty >= 2 and state["state"] not in ("waiting_permission", "paused"):
                     state["state"] = "empty_replies"
-                    # One bounded redirection per idle period, only at the normal editor.
-                    # Never dismiss a permission prompt or resubmit a tool action.
-                    if running and accepts_guidance and now - nudged >= 900 and now - last_message > 60:
-                        send("Work in one small step. Use a single targeted file edit or command now; resume the larger plan after committing that step.")
-                        nudged = now
                 elif running and (not last_message or now - last_message > 900):
                     state["state"] = "no_recent_activity"
                 inbox = root / "qq-inbox/requests.sqlite"
-                if accepts_guidance and "Goal paused" not in footer and inbox.exists():
+                if (dispatch_allowed(editor_ready=ready, state=state["state"],
+                                     controls_processed=control_results, checkpoint_suppressed=suppressed)
+                        and inbox.exists()):
                     code_dir = None
                     try:
                         candidate_code = checkpoint_exec.require_code_dir()
