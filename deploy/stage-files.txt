@@ -12,6 +12,7 @@ assistant_cli/__main__.py
 assistant_cli/backup.py
 assistant_cli/backup_archive.py
 assistant_cli/bilibili_subtitles.py
+assistant_cli/bilibili_caption_review.py
 assistant_cli/caption_review.py
 assistant_cli/caption_handoff.py
 assistant_cli/context.py
@@ -156,6 +157,7 @@ tests/test_agent_runtime.py
 tests/test_qq_slow_reply.py
 tests/test_caption_review.py
 tests/test_bilibili_subtitles.py
+tests/test_bilibili_caption_review.py
 tests/test_context.py
 tests/test_conversation_evidence.py
 tests/test_history_autoreview.py

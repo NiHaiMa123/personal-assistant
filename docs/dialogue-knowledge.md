@@ -164,6 +164,8 @@ VPS 直接读取平台字幕时运行：
 
 Linux 可另行运行 `sh deploy/check-media-quota.sh`。它需要可启动一次性系统单元的权限，使用私有网络、只读根目录和整个作业共享的 8 MiB tmpfs。父进程和子进程都必须实际收到 ENOSPC，随后清理作业目录。这里验证的是同时占用的临时空间上限，未测试原 Windows 桥，也没有调用下载、OCR 或 ASR 工具。
 
+平台字幕也可以使用带证据指纹的交接：`python3 -m assistant_cli.bilibili_caption_review preview BV号 分P` 只显示一个视频的每条候选秒数、短摘录和指纹。核对内容后，将 JSON `{ticket, bvid, part, reviewed}` 通过标准输入交给 `python3 -m assistant_cli.bilibili_caption_review review --db PATH`。`ticket` 使用现有知识队列 claim 的 topic、version、token、evidence_ids；`reviewed` 最多 8 条，每条只交 `second`、`excerpt_sha256` 和 `reviewed_summary`。提交步骤重新获取同一分 P，仅当时间戳和指纹仍匹配、不是需画面判断的句子、且队列领取未失效，才纳入社区证据。不发送或保存整段字幕，不用账号，不下载视频。指纹只证明核对的字幕未变，视频作者的主张仍需区分于权威事实。
+
 已有本地媒体、平台字幕缺失时，在支持 systemd 的 Linux 上可运行 `python3 -m assistant_cli.media_captions FILE BV0000000000 1 关键词`。操作者提供一个分 P 对应的 MP4 或 Matroska 文件并指定 BV 与分 P；入口不解析网址。需要本地 FFmpeg 与启动一次性系统服务的权限。超过 6 MiB 或非普通文件直接跳过。每次仅处理一项，媒体副本、提取字幕、解码器临时文件共享同一个 8 MiB 临时盘，退出或超时会卸载。第一条字幕轨可转为文本时，返回最多八个命中时间戳和短片段，识别到“这里”“向左移”等提示时标记需看画面。无可读文本轨或未命中分别返回原因，知识队列保持原状。操作者复核后才可把摘要交给上面的 `caption_review`。
 
 ### Windows 字幕交接
