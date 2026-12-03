@@ -91,3 +91,25 @@ user-controlled encrypted off-server destination and test restoration before
 relying on it. Confirm one primary sender and stage rollback. Never commit data,
 backup bundles, encryption keys, or provider credentials to Git.
 
+
+### QQ attachment receipts
+
+If a separately verified, later copy of the same attachment ledger survives,
+compare it with the quarantined copy:
+
+    python3 -m assistant_cli.qq_delivery_recovery --recovered QUARANTINE/ledger.sqlite --current LATER/ledger.sqlite
+
+Use consistent private copies, not a changing production file. The audit joins
+only on the local delivery ID and checks its immutable target, filename, type,
+content digest, size, revision and creation time. It reports later-only receipts
+too; matching bytes and filenames do not make two sends the same. An acceptance
+in a surviving ledger is evidence of platform acceptance, not of reading the
+attachment. Conflicting or missing records do not authorize replay. Use
+`--details` only locally if you need the delivery IDs. The report has no provider
+receipt IDs, recipient identifiers, filenames or attachment contents.
+
+Both files are opened read-only; this command cannot merge data, remove the hold,
+or run the sender. If the newer ledger is absent, leave the old window
+unverified. A private synthetic drill covered five identities with zero fake
+transport calls. The current five-store encrypted archive does not yet include
+the QQ attachment ledger or task workspaces.
