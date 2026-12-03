@@ -111,5 +111,5 @@ receipt IDs, recipient identifiers, filenames or attachment contents.
 Both files are opened read-only; this command cannot merge data, remove the hold,
 or run the sender. If the newer ledger is absent, leave the old window
 unverified. A private synthetic drill covered five identities with zero fake
-transport calls. The current five-store encrypted archive does not yet include
-the QQ attachment ledger or task workspaces.
+transport calls. The legacy five-store archive omits attachment ledgers and workspaces.
+See [six-store and selected workspace recovery](qq-archive-recovery.md) for current options.

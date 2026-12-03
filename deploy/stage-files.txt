@@ -11,6 +11,7 @@ assistant_cli/__init__.py
 assistant_cli/__main__.py
 assistant_cli/backup.py
 assistant_cli/backup_archive.py
+assistant_cli/backup_workspace.py
 assistant_cli/bilibili_subtitles.py
 assistant_cli/bilibili_caption_review.py
 assistant_cli/caption_review.py

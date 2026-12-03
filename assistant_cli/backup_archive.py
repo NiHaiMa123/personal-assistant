@@ -12,7 +12,7 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory, gettempdir
 
-from . import backup
+from . import backup, backup_workspace as ws
 
 MIB = 1024 * 1024
 
@@ -21,16 +21,35 @@ def _members(stores):
     return {f"{store}/{name}" for store, filename in stores.items() for name in (filename, backup.MANIFEST)}
 
 
-def unpack(archive, destination, *, member_limit, expect_stores=None):
+def unpack(archive, destination, *, member_limit, expect_stores=None, expect_workspace=False):
     legacy = _members(backup.STORE_FILES)
     expanded = _members(backup.ARCHIVE_STORES)
     files, directories = set(), set()
+    workspace_members = {}
+    workspace_bytes = 0
     with tarfile.open(archive, "r:") as tar:
         for member in tar:
             if member.isdir() and member.name in backup.ARCHIVE_STORES and member.size == 0:
                 if member.name in directories:
                     raise ValueError("duplicate snapshot directory")
                 directories.add(member.name)
+                continue
+            if member.name == ws.MANIFEST or member.name.startswith(ws.PREFIX):
+                manifest = member.name == ws.MANIFEST
+                if not manifest:
+                    ws._name(member.name[len(ws.PREFIX):])
+                if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                        or member.name in workspace_members or len(workspace_members) >= ws.MAX_FILES + 1
+                        or not (0 if not manifest else 1) <= member.size <= min(member_limit, 32768 if manifest else ws.MAX_FILE)):
+                    raise ValueError("unexpected workspace archive member")
+                workspace_bytes += 0 if manifest else member.size
+                if workspace_bytes > ws.MAX_TOTAL:
+                    raise ValueError("workspace exceeds the configured archive size")
+                workspace_members[member.name] = member.size
+                path = destination / member.name
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with tar.extractfile(member) as stream, backup._private_file(path).open("wb") as out:
+                    shutil.copyfileobj(stream, out)
                 continue
             if (member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.name not in expanded
                     or member.name in files or not 0 < member.size <= member_limit
@@ -49,6 +68,12 @@ def unpack(archive, destination, *, member_limit, expect_stores=None):
         raise ValueError("incomplete snapshot archive")
     if expect_stores is not None and len(selected) != expect_stores:
         raise ValueError("archive store count differs from the handoff receipt")
+    if workspace_members:
+        if selected is not backup.ARCHIVE_STORES:
+            raise ValueError("workspace requires the six-store archive")
+        ws.validate_members(workspace_members, destination)
+    elif expect_workspace:
+        raise ValueError("archive is missing the expected workspace")
     return selected
 
 
@@ -106,7 +131,7 @@ def public_key(path, expected, work):
     return [*options, "--recipient-file", str(keyfile)]
 
 
-def seal(sources, destination, revision, keyfile, fingerprint, limit):
+def seal(sources, destination, revision, keyfile, fingerprint, limit, *, workspace=None):
     if not isinstance(sources, dict):
         raise ValueError("supply a source map")
     stores = backup.ARCHIVE_STORES if sources.keys() == backup.ARCHIVE_STORES.keys() else backup.STORE_FILES
@@ -117,6 +142,9 @@ def seal(sources, destination, revision, keyfile, fingerprint, limit):
     paths = [Path(p) for p in sources.values()]
     if any(p.samefile(q) for i, p in enumerate(paths) for q in paths[:i]):
         raise ValueError("each store requires a distinct database")
+    if workspace is not None and stores is not backup.ARCHIVE_STORES:
+        raise ValueError("workspace requires the six-store archive")
+    workspace_files = 0
     with output_directory(destination) as dest, TemporaryDirectory(prefix="pa-seal-") as tmp:
         work = Path(tmp)
         recipient = public_key(keyfile, fingerprint, work)
@@ -130,6 +158,8 @@ def seal(sources, destination, revision, keyfile, fingerprint, limit):
                     if tar.offset + path.stat().st_size + 512 > limit:
                         raise ValueError("snapshot archive exceeds configured size")
                     tar.add(path, arcname=f"{store}/{filename}", recursive=False)
+            if workspace is not None:
+                workspace_files = ws.add(tar, *workspace, limit)
         if archive.stat().st_size > limit:
             raise ValueError("snapshot archive exceeds configured size")
         partial = dest / ".sealing"
@@ -142,11 +172,14 @@ def seal(sources, destination, revision, keyfile, fingerprint, limit):
             partial.rename(dest / "backup.gpg")
         finally:
             partial.unlink(missing_ok=True)
-    return {"status": "sealed", "stores": len(paths), "revision": revision,
-            "recipient": fingerprint.upper(), "sha256": digest}
+    result = {"status": "sealed", "stores": len(paths), "revision": revision,
+              "recipient": fingerprint.upper(), "sha256": digest}
+    if workspace_files:
+        result["workspace_files"] = workspace_files
+    return result
 
 
-def recover(archive, destination, revision, checksum, keyring, limit, *, expect_stores=None):
+def recover(archive, destination, revision, checksum, keyring, limit, *, expect_stores=None, expect_workspace=False):
     if not re.fullmatch(r"[0-9a-f]{64}", checksum) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected a ciphertext SHA-256 and full code revision")
     if not keyring.is_dir():
@@ -170,7 +203,10 @@ def recover(archive, destination, revision, checksum, keyring, limit, *, expect_
                  "--output", "-", "--decrypt", str(cipher)], output=out)
         if plain.stat().st_size > limit:
             raise ValueError("snapshot archive exceeds configured size")
-        stores = unpack(plain, work / "unpacked", member_limit=limit, expect_stores=expect_stores)
+        stores = unpack(plain, work / "unpacked", member_limit=limit, expect_stores=expect_stores,
+                        expect_workspace=expect_workspace)
+        workspace = work / "unpacked" / "workspace"
+        has_workspace = workspace.is_dir()
         # Only publish the complete guarded set, on the destination filesystem.
         with TemporaryDirectory(prefix=".restoring-", dir=dest) as staging:
             prepared = Path(staging) / "stores"
@@ -184,8 +220,19 @@ def recover(archive, destination, revision, checksum, keyring, limit, *, expect_
                 if selected != store:
                     raise ValueError("snapshot store does not match archive member")
                 backup.restore(bundle, prepared / store)
-            prepared.rename(dest / "stores")
-    return {"status": "review_only", "stores": len(stores), "revision": revision}
+            if has_workspace:
+                # Publish database and workspace together with a single same-filesystem rename.
+                stage_root = Path(staging) / "quarantine"
+                stage_root.mkdir(mode=0o700)
+                prepared.rename(stage_root / "stores")
+                shutil.copytree(workspace, stage_root / "workspace")
+                stage_root.rename(dest / "quarantine")
+            else:
+                prepared.rename(dest / "stores")
+    status = {"status": "review_only", "stores": len(stores), "revision": revision}
+    if has_workspace:
+        status["workspace_in_quarantine"] = True
+    return status
 
 
 def main(argv=None):
@@ -195,11 +242,14 @@ def main(argv=None):
     pack.add_argument("--sources", type=Path, required=True, help="private JSON object of five or six named absolute paths")
     pack.add_argument("--recipient-key", type=Path, required=True)
     pack.add_argument("--fingerprint", required=True)
+    pack.add_argument("--workspace-root", type=Path, help="explicit private workspace root (Linux)")
+    pack.add_argument("--workspace-selection", type=Path, help="private JSON list of exact relative paths")
     open_cmd = commands.add_parser("restore")
     open_cmd.add_argument("--archive", type=Path, required=True)
     open_cmd.add_argument("--sha256", required=True)
     open_cmd.add_argument("--keyring", type=Path, required=True)
     open_cmd.add_argument("--expect-stores", type=int, choices=(5, 6), help="store count on the handoff receipt")
+    open_cmd.add_argument("--expect-workspace", action="store_true", help="refuse an archive without selected workspace files")
     for cmd in (pack, open_cmd):
         cmd.add_argument("--revision", required=True)
         cmd.add_argument("--destination", type=Path, required=True, help="new directory outside the checkout")
@@ -213,11 +263,21 @@ def main(argv=None):
                 raw = stream.read(16385)
             if len(raw) > 16384:
                 raise ValueError("source map too large")
+            workspace = None
+            if bool(args.workspace_root) != bool(args.workspace_selection):
+                raise ValueError("workspace root and exact selection must be supplied together")
+            if args.workspace_root:
+                with args.workspace_selection.open("rb") as stream:
+                    selection = stream.read(16385)
+                if len(selection) > 16384:
+                    raise ValueError("workspace selection too large")
+                workspace = (args.workspace_root, json.loads(selection))
             result = seal(json.loads(raw), args.destination, args.revision, args.recipient_key,
-                          args.fingerprint, args.max_mib * MIB)
+                          args.fingerprint, args.max_mib * MIB, workspace=workspace)
         else:
             result = recover(args.archive, args.destination, args.revision, args.sha256,
-                             args.keyring, args.max_mib * MIB, expect_stores=args.expect_stores)
+                             args.keyring, args.max_mib * MIB, expect_stores=args.expect_stores,
+                             expect_workspace=args.expect_workspace)
     except (OSError, ValueError, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"archive operation failed: {exc}\n")
     print(json.dumps(result, sort_keys=True))

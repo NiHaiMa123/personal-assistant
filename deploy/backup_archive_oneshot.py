@@ -103,6 +103,35 @@ def main():
             outcome = audit(recovered, ledger)
             assert outcome["total_ids"] == 2
             assert {item["reason"] for item in outcome["counts"]} == {"matched_current_receipt", "not_proven"}
+            workspace = root / "selected-workspace"
+            workspace.mkdir(mode=0o700)
+            (workspace / "fixture.txt").write_bytes(b"synthetic workspace\n")
+            (workspace / "not-selected.txt").write_bytes(b"not selected")
+            selection = root / "selection.json"
+            selection.write_text('["fixture.txt"]')
+            combined = root / "combined"
+            receipt_ws = json.loads(subprocess.check_output([*seal, "--fingerprint", fingerprint,
+                        "--workspace-root", str(workspace), "--workspace-selection", str(selection),
+                        "--destination", str(combined)]))
+            assert receipt_ws["stores"] == 6 and receipt_ws["workspace_files"] == 1
+            rejected = subprocess.run([*open_cmd, "--archive", str(expanded / "backup.gpg"),
+                        "--revision", revision, "--sha256", full["sha256"], "--expect-workspace",
+                        "--destination", str(root / "no-workspace")], capture_output=True)
+            assert rejected.returncode == 2 and b"missing the expected workspace" in rejected.stderr
+            assert not (root / "no-workspace").exists()
+            received = root / "workspace-restore"
+            ws_result = json.loads(subprocess.check_output([*open_cmd, "--archive", str(combined / "backup.gpg"),
+                        "--revision", revision, "--sha256", receipt_ws["sha256"], "--expect-stores", "6",
+                        "--expect-workspace", "--destination", str(received)]))
+            assert ws_result["workspace_in_quarantine"]
+            combined_root, = received.iterdir()
+            assert combined_root.name == "quarantine"
+            workspace_files = combined_root / "workspace" / "files"
+            fixture, = workspace_files.iterdir()
+            assert fixture.name == "fixture.txt" and fixture.read_bytes() == b"synthetic workspace\n"
+            assert fixture.stat().st_mode & 0o077 == 0
+            assert (combined_root / "stores" / "qq-delivery" / "ledger.sqlite").is_file()
+            print("Workspace custody: selected file round-trips in same encrypted archive; no live files touched.")
             print("Expanded archive: six stores held; newer fixture receipt checked without sending.")
             print("Archive custody: pinned recipient, sealed five stores, refused wrong receipt/revision;"
                   " five guarded databases published together and held queue remained idle.")
