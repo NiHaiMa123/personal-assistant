@@ -196,3 +196,4 @@ tests/test_follow_delivery.py
 assistant_cli/history_review_timer.py
 deploy/systemd/pa-qq-history-review.service
 deploy/systemd/pa-qq-history-review.timer
+assistant_cli/qq_public_subtitles.py

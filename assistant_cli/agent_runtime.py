@@ -23,7 +23,7 @@ import time
 import tomllib
 from uuid import uuid4
 
-from . import qq_images, session_ledger
+from . import qq_images, qq_public_subtitles, session_ledger
 from .dev_session import AcpClient, AcpError, redact
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -532,6 +532,12 @@ class Runtime:
                     (row["session"], row["session"]))
 
     def execute_turn(self, row):
+        subtitle_target = qq_public_subtitles.match(row["message"])
+        if subtitle_target is not None:
+            with closing(self.db()) as db:
+                has_image = db.execute("SELECT 1 FROM turn_image WHERE turn_id=? LIMIT 1", (row["id"],)).fetchone()
+            if not has_image:
+                return qq_public_subtitles.reply(subtitle_target)
         session = row["session"]
         workspace = self.workspace(session)
         context = row["context"]
@@ -618,6 +624,7 @@ class Runtime:
             policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")
             parts.append(policy)
             parts.append("以上是常驻工作约定，整个会话持续生效，无需每次重复确认。")
+        parts.append("当前可用工具：明确请求公共平台字幕时先用 python3 -m assistant_cli.bilibili_subtitles BV号 分P；不要绕去用登录态、下载或 OCR。时效问题需要备用公开检索时用 python3 -m assistant_cli.public_search，只发公开关键词，打开原始来源核对；尊重只读、禁止联网和不写知识库等要求。旧会话工具说明若不同，以这条为准。")
         parts.append("本轮观测与已有出处：\n" + row["context"])
         with closing(self.db()) as db:
             notes = db.execute("SELECT note FROM session_note WHERE session=? ORDER BY id DESC LIMIT 6",
