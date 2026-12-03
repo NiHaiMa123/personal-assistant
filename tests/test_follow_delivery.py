@@ -62,6 +62,27 @@ class FollowDeliveryTests(unittest.TestCase):
         seen = execute_paths(json.dumps({"action":"seen", **self.base, "token":token}), self.state, self.knowledge, 100)
         self.assertEqual(seen["status"], "seen")
 
+    def test_first_verified_baseline_not_sent_before_a_real_change(self):
+        watched = execute_paths(json.dumps({"action":"follow", **self.base}), self.state, self.knowledge, 100)
+        self.assertIsNone(watched["baseline"])
+        chat = Conversation(self.root/"no-cli", self.knowledge)
+        chat.follow_db = self.state
+        sent = []
+        def send(body):
+            sent.append(body)
+            return "fixture-receipt"
+        def cycle():
+            return deliver_once(call=lambda payload: self.call(chat, payload), sender=send)
+        for evidence in ("initial", "same-tag-check"):
+            self.review(evidence, "v1")
+            self.assertEqual(cycle()["claimed"], 0)
+        self.review("first-change", "v2")
+        self.assertEqual(cycle()["accepted"], 1)
+        self.review("same-change", "v2")
+        self.assertEqual(cycle()["claimed"], 0)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("v2", sent[0])
+
     def test_ambiguous_send_is_never_retried_but_chat_context_can_still_show_it(self):
         chat = self.prepare_update()
         def broken(body):

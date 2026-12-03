@@ -59,16 +59,15 @@ class PublicReviewTests(TestCase):
         self.assertEqual(self.run_worker(lookup)["status"], "idle")
         lookup.assert_called_once_with()
 
-    def test_periodic_recheck_only_when_previously_verified_product_reaches_deadline(self):
+    def test_periodic_recheck_of_verified_product_respects_deadline(self):
         lookup = Mock(return_value=self.row("v2"))
         def periodic(product="codex"):
             return public.run_one(self.db, fetch=lookup, product=product, clock=lambda: self.now, max_age=20)
-        self.assertEqual(periodic()["status"], "idle")
         self.check("original", "v1")
         self.now += 19
         self.assertEqual(periodic()["status"], "idle")
         self.now += 1
-        self.assertEqual(periodic("gemini-cli")["status"], "idle")
+        self.assertIsNone(public.latest(self.db, "gemini-cli"))
         self.assertEqual(self.run_worker(lookup)["status"], "idle")
         lookup.assert_not_called()
         self.assertTrue(periodic()["change_preview"])
@@ -248,6 +247,15 @@ class PublicReviewTests(TestCase):
         self.follow("unfollow")
         self.assertFalse(self.changes())
         self.assertEqual(self.follow("seen", token=previous["token"])["status"], "stale")
+
+    def test_periodic_review_seeds_unobserved_release_and_then_respects_age(self):
+        def run():
+            return public.run_one(self.db, fetch=lambda: self.row("v1"), clock=lambda: self.now, max_age=10)
+        self.assertEqual(run()["status"], "confirmed")
+        self.assertEqual(run()["status"], "idle")
+        self.assertEqual(public.latest(self.db)["tag"], "v1")
+        self.now += 10
+        self.assertEqual(run()["status"], "confirmed")
 
     def test_pending_first_check_and_direct_answer_never_duplicate_or_show_older_tag(self):
         self.assertIsNone(self.follow()["baseline"])

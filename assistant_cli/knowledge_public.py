@@ -22,7 +22,7 @@ PUBLIC_PAIRS = {**RELEASE_PAIRS, **knowledge_terms.PAIRS}
 
 
 def enqueue_due(db, product, now, max_age):
-    """Seed at most one age-based check, only for a previously verified upstream."""
+    """Seed one release baseline or one age-based verification of known terms."""
     if type(max_age) is not int or max_age < 1:
         raise ValueError("maximum age must be a positive number of seconds")
     pair = PUBLIC_PAIRS[product]
@@ -36,7 +36,9 @@ def enqueue_due(db, product, now, max_age):
             last = db.execute("""SELECT j.completed FROM knowledge_job j
                 JOIN public_release_check c ON c.job_id=j.id WHERE j.topic=? AND j.version=?
                 ORDER BY j.id DESC LIMIT 1""", pair).fetchone()
-        if not last or now - last[0] < max_age:
+        if last is None and product not in RELEASE_PAIRS:
+            return False
+        if last is not None and now - last[0] < max_age:
             return False
         # A running lookup, a retryable lease or an eligible normal question
         # already covers this product. Leave its evidence membership intact.
@@ -47,7 +49,7 @@ def enqueue_due(db, product, now, max_age):
             return False
         db.execute("""INSERT INTO knowledge_evidence(evidence_id,topic,version,signal,priority,observed)
             VALUES(?,?,?,'verification_due',?,?)""",
-            ("refresh-"+uuid4().hex, *pair, max(SIGNAL_PRIORITY.values())+1, last[0]+max_age))
+            ("refresh-"+uuid4().hex, *pair, max(SIGNAL_PRIORITY.values())+1, now if last is None else last[0]+max_age))
         return True
 
 

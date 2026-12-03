@@ -42,6 +42,10 @@ def _event_start(db, item):
           AND j.id>COALESCE((SELECT MAX(old.id) FROM public_release_check x
               JOIN knowledge_job old ON old.id=x.job_id
               WHERE old.topic=? AND old.version=? AND x.tag<>? AND old.id<?),0)
+          AND EXISTS(SELECT 1 FROM public_release_check prior
+              JOIN knowledge_job before ON before.id=prior.job_id
+              WHERE before.topic=j.topic AND before.version=j.version
+                AND before.id<j.id AND prior.tag<>c.tag)
         ORDER BY j.id LIMIT 1""",
         (topic,version,tag,check_id,topic,version,tag,check_id)).fetchone()
 
