@@ -83,6 +83,7 @@ case "$4" in
     history-autoreview) drill=deploy.history_autoreview_oneshot ;;
     history-single-intake) drill=deploy.history_single_intake_oneshot ;;
     gemini-reset-monitor) drill=deploy.gemini_reset_monitor_oneshot ;;
+    goal-checkpoint) drill=deploy.goal_checkpoint_oneshot ;;
     backup-archive) drill=deploy.backup_archive_oneshot ;;
     task-intake) drill=deploy.task_intake_oneshot ;;
     plan-terms) drill=deploy.terms_oneshot ;;
@@ -174,7 +175,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "devin-session", "profile-dialogue", "reset-thread", "history-review", "history-autoreview", "history-single-intake", "gemini-reset-monitor", "backup-archive", "task-intake", "plan-terms", "public-plan-dialogue", "public-search", "phone-location", "location-pairing", "media-captions", "caption-handoff", "bilibili-subtitle", "follow-delivery", "abcd-memory"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "devin-session", "profile-dialogue", "reset-thread", "history-review", "history-autoreview", "history-single-intake", "gemini-reset-monitor", "goal-checkpoint", "backup-archive", "task-intake", "plan-terms", "public-plan-dialogue", "public-search", "phone-location", "location-pairing", "media-captions", "caption-handoff", "bilibili-subtitle", "follow-delivery", "abcd-memory"), help="run just one transient service from the committed bundle")
     parser.add_argument("--update-qq-model", action="store_true", help="update the running model service only")
     parser.add_argument("--activate-owner-agent", action="store_true", help="start the project-backed native agent and connect QQ")
     parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")

@@ -1,4 +1,4 @@
-"""Recover a lost project terminal and publish content-free state for owner chat."""
+"""Attach-only project terminal watcher with content-free state and opt-in checkpoint control."""
 import argparse
 import json
 import os
@@ -7,6 +7,11 @@ import re
 import sqlite3
 import subprocess
 import time
+import sys
+
+if Path(__file__).resolve().parent.name == "deploy":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from assistant_cli import project_control, goal_checkpoint
 
 
 def run(args, *, check=True):
@@ -23,16 +28,19 @@ def write_json(path, data):
 
 def read_control(path, now):
     try:
-        raw = path.read_bytes()
+        data = project_control._read_bounded_json(path, 1024)
         path.unlink()
     except FileNotFoundError:
         return None
     except OSError:
         return {"action": "invalid", "token": "", "error": "unreadable"}
+    except (AttributeError, TypeError, ValueError):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return {"action": "invalid", "token": "", "error": "invalid"}
     try:
-        if len(raw) > 1024:
-            raise ValueError("oversize")
-        data = json.loads(raw)
         if (data.get("action") not in ("pause", "resume") or not re.fullmatch("[0-9a-f]{16}", data.get("token", ""))
                 or not isinstance(data.get("requested"), int) or not 0 <= now - data["requested"] <= 300):
             raise ValueError("invalid")
@@ -42,23 +50,189 @@ def read_control(path, now):
 
 
 def control_decision(action, state, accepts_guidance):
-    if action == "pause":
-        if state in ("running", "processing"):
-            return "interrupt", "accepted", "暂停请求已送到终端；确认暂停前仍按运行中处理。"
-        if state == "paused":
-            return None, "already", "项目已经处于暂停状态。"
-        if state == "waiting_permission":
-            return None, "rejected", "终端正在等待权限确认；不能用暂停代替权限决定。"
-        return None, "rejected", "当前没有正在运行、可暂停的项目回合。"
-    if action == "resume":
-        if state == "paused" and accepts_guidance:
-            return "resume", "accepted", "继续请求已送到终端。"
-        if state in ("running", "processing"):
-            return None, "already", "项目已经在运行。"
-        if state == "waiting_permission":
-            return None, "rejected", "终端正在等待权限确认；请先处理权限，不能用它代替继续。"
-        return None, "rejected", "项目不在可恢复的暂停状态。"
+    """Terminal pause/resume is intentionally unavailable for uninstrumented Goals.
+
+    Real Ctrl+C was observed to cancel a subprocess and leave an idle ``Canceled``
+    terminal, not a resumable ``Goal paused`` state.  Checkpointed jobs are handled
+    through ``process_checkpoint_controls`` without terminal input.
+    """
+    if action in ("pause", "resume"):
+        return None, "rejected", "未插装检查点的 Goal 不能用终端按键假装暂停或恢复；请使用 opt-in checkpoint 工作项。"
     return None, "rejected", "控制请求格式无效。"
+
+
+def checkpoint_path(root):
+    root = Path(root)
+    configured = os.environ.get("PA_GOAL_CHECKPOINT")
+    if configured:
+        return Path(configured)
+    return root / "checkpoint-state" / "goal-checkpoint.sqlite"
+
+
+def checkpoint_snapshot(root, session, now=None):
+    """Return the single unfinished job's immutable binding and effective state.
+
+    The binding is structured local watcher state, never model text or a terminal
+    screen scrape.  It is published only in the private runtime status file so the
+    enqueue side can bind one request to the exact job that was observed.
+    """
+    path = checkpoint_path(root)
+    if not path.exists():
+        return None, None
+    try:
+        with goal_checkpoint.connect(path) as db:
+            rows = db.execute("""SELECT job_id FROM checkpoint_job WHERE session_id=? AND state!='done'
+                ORDER BY updated DESC""", (session,)).fetchall()
+            if not rows:
+                return None, None
+            if len(rows) > 1:
+                return None, "ambiguous"
+            job_id = rows[0]["job_id"]
+            identity = goal_checkpoint.identity_binding(db, job_id, session_id=session)
+            effective = goal_checkpoint.job_status(db, job_id, session_id=session, now=now)["state"]
+            return dict(identity, state=effective), effective
+    except (OSError, sqlite3.Error, ValueError):
+        return None, "unavailable"
+
+
+def _load_claimed_control(claim, control, now):
+    """Revalidate the exact atomic file after claiming it.
+
+    The pre-claim scan and post-claim processing both validate schema, filename,
+    sequence and binding so a replaced or malformed file cannot be interpreted as
+    a valid control for a different job.
+    """
+    loaded = project_control.read_control_request(claim, now)
+    if loaded != control:
+        raise ValueError("控制文件在认领后发生变化，拒绝处理。")
+    return loaded
+
+
+def process_checkpoint_controls(root, session, now, project_root=None):
+    """Consume ordered control inbox entries without terminal input."""
+    results = []
+    state_root = Path(project_root) if project_root else Path(root)
+    path = checkpoint_path(state_root)
+    recovered = [(claim, control, claim) for claim, control in project_control.processing_requests(root, now)]
+    pending = []
+    for request_path, control in project_control.pending_requests(root, now):
+        claim = project_control.claim_request(request_path, root)
+        if claim is not None:
+            pending.append((request_path, control, claim))
+    entries = sorted(recovered + pending, key=lambda item: (item[1].get("sequence", 0), item[1].get("token", "")))
+    for request_path, control, claim in entries:
+        action, token = control["action"], control["token"]
+        try:
+            control = _load_claimed_control(claim, control, now)
+            if not path.exists():
+                raise ValueError("检查点状态库不存在，无法证明这是 opt-in 工作项。")
+            with goal_checkpoint.connect(path) as db:
+                unfinished = db.execute("""SELECT count(*) c FROM checkpoint_job
+                    WHERE session_id=? AND state!='done'""", (session,)).fetchone()["c"]
+                if unfinished > 1:
+                    raise ValueError("同一后台会话存在多个未结束检查点工作项，身份歧义，拒绝控制。")
+                job_id = goal_checkpoint.validate_binding(db, control["binding"], session_id=session)
+                outcome = goal_checkpoint.request_control(db, job_id, action, session_id=session,
+                    token=token, sequence=control.get("sequence"), now=now)
+                requeued = 0
+                if (action == "resume" and outcome["status"] in ("accepted", "duplicate", "already")
+                        and outcome.get("state") == "running" and not outcome.get("pause_requested")):
+                    requeued = requeue_checkpoint_order(state_root, job_id)
+                detail = outcome["detail"]
+                if outcome["status"] == "duplicate" and not requeued and outcome.get("pause_requested"):
+                    detail += "已有更新的暂停生效；这个旧重复请求未重新排队。"
+                detail += "同一工单已重新排队。" if requeued else ""
+                result = {"action": action, "token": token, "sequence": control.get("sequence", 0),
+                          "status": outcome["status"], "detail": detail, "observed": now,
+                          "job_state": outcome.get("state"), "job_id": job_id, "requeued": requeued}
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            result = {"action": action, "token": token, "sequence": control.get("sequence", 0),
+                      "status": "rejected", "detail": str(exc), "observed": now}
+        project_control.complete_request(claim, root, result)
+        results.append(result)
+    return results
+
+
+def requeue_checkpoint_order(root, job_id):
+    inbox = root / "qq-inbox/requests.sqlite"
+    if not inbox.exists():
+        return 0
+    try:
+        from assistant_cli import project_requests
+        return project_requests.requeue_checkpoint(inbox, job_id)
+    except (OSError, sqlite3.Error):
+        return 0
+
+
+def checkpoint_suppressed(root, session):
+    path = checkpoint_path(root)
+    if not path.exists():
+        return False
+    try:
+        with goal_checkpoint.connect(path) as db:
+            return goal_checkpoint.suppress_dispatch(db, session)
+    except (OSError, sqlite3.Error):
+        return True
+
+
+def reconcile_checkpoint_orders(root, session):
+    """Idempotently requeue paused orders whose checkpoint is verifiably running again."""
+    checkpoint_db = checkpoint_path(root)
+    inbox = root / "qq-inbox/requests.sqlite"
+    if not checkpoint_db.exists() or not inbox.exists():
+        return 0
+    try:
+        from assistant_cli import project_requests
+        with goal_checkpoint.connect(checkpoint_db) as db:
+            rows = db.execute("""SELECT job_id FROM checkpoint_job WHERE session_id=? AND state IN ('running','done')
+                AND desired_pause=0""", (session,)).fetchall()
+        return sum(project_requests.requeue_checkpoint(inbox, row["job_id"]) for row in rows)
+    except (OSError, sqlite3.Error):
+        return 0
+
+
+def checkpoint_state(root, session):
+    return checkpoint_snapshot(root, session)[1]
+
+
+def select_dispatch_id(inbox, checkpoint_db, session):
+    """Oldest queued order, skipping only orders whose own checkpoint is paused."""
+    if not inbox.exists():
+        return None
+    try:
+        with sqlite3.connect(inbox.as_uri() + "?mode=ro", uri=True, timeout=2) as db:
+            rows = db.execute("SELECT id FROM owner_request WHERE state='queued' ORDER BY rowid LIMIT 20").fetchall()
+        if not checkpoint_db.exists():
+            return rows[0][0] if rows else None
+        with goal_checkpoint.connect(checkpoint_db) as checkpoint:
+            for row in rows:
+                ident = row[0]
+                if re.fullmatch("[0-9a-f]{32}", ident) and not goal_checkpoint.job_suppressed(checkpoint, ident, session):
+                    return ident
+    except (OSError, sqlite3.Error):
+        return None
+    return None
+
+
+def is_checkpoint_order(checkpoint_db, ident, session):
+    if not checkpoint_db.exists() or not re.fullmatch("[0-9a-f]{32}", ident):
+        return False
+    try:
+        with goal_checkpoint.connect(checkpoint_db) as db:
+            return bool(db.execute("SELECT 1 FROM checkpoint_job WHERE job_id=? AND session_id=?", (ident, session)).fetchone())
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def dispatch_instruction(ident, checkpointed):
+    if checkpointed:
+        return ("Owner QQ work order: run python3 -m assistant_cli.project_requests take " + ident
+            + ". Handle this opt-in checkpointed request in context now. Follow its quiet checkpoint instructions exactly; "
+            + "use checkpoint-pause if paused, and report finish or failed only for a final outcome. Then continue your goal.")
+    return ("Owner QQ work order: run python3 -m assistant_cli.project_requests take " + ident
+        + ". Handle this request in context now. Report a brief actual result on stdin to "
+        + "python3 -m assistant_cli.project_requests finish " + ident
+        + " (or failed with a reason), then continue your goal.")
 
 
 def activity(path, session):
@@ -98,16 +272,13 @@ def main():
         mux("send-keys", "-t", target, "-l", command)
         time.sleep(0.5)
         mux("send-keys", "-t", target, "Enter")
-    launch = [str(args.binary), "--process-model", "in-process", "--model", "swe-2-1-max",
-              "--permission-mode", os.environ.get("PA_PROJECT_PERMISSION_MODE", "smart"),
-              "--respect-workspace-trust", "false", "--resume", args.session]
-    launched = 0
     activate = False
     nudged = 0
     notified = ("", 0)
     while True:
         now = int(time.time())
         state = {"observed": now, "state": "unavailable"}
+        suppressed = True
         try:
             state["commit"] = run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"]).stdout.strip()
             state["dirty_files"] = len(run(["git", "-C", str(repo), "status", "--porcelain"]).stdout.splitlines())
@@ -115,14 +286,7 @@ def main():
             state.update(empty_replies=empty, last_tool=last_tool)
             pane = mux("display-message", "-p", "-t", target, "#{pane_dead}:#{pane_current_command}", check=False)
             if pane.returncode or not pane.stdout.startswith("0:"):
-                if now - launched >= 180:
-                    launched = now
-                    mux("set-option", "-g", "default-shell", "/bin/bash")
-                    if mux("has-session", "-t", "=goal", check=False).returncode:
-                        mux("new-session", "-d", "-s", "goal", "-x", "125", "-y", "45", "-c", str(repo), *launch)
-                    elif pane.stdout.startswith("1:"):
-                        mux("respawn-pane", "-t", target, "-c", str(repo), *launch)
-                    activate = True
+                # Attach-only production policy: never create or respawn the Goal terminal.
                 state["state"] = "recovering"
             elif pane.stdout.strip() == "0:devin":
                 screen = mux("capture-pane", "-p", "-t", target).stdout
@@ -138,23 +302,29 @@ def main():
                     accepts_guidance = ready = False
                 elif not running and not paused and "❭ Guide Devin while it works" in footer:
                     state["state"] = "processing"
-                control = read_control(status.with_name("control.json"), now)
-                if control:
-                    effect, control_status, detail = control_decision(control["action"], state["state"], accepts_guidance)
-                    if effect == "interrupt":
-                        mux("send-keys", "-t", target, "C-c")
-                    elif effect == "resume":
-                        send("/goal resume")
-                    result = {"action": control["action"], "token": control["token"], "status": control_status,
-                              "detail": detail, "observed": now}
-                    write_json(status.with_name("control-result.json"), result)
-                    state.update(control_action=control["action"], control_status=control_status, control_detail=detail)
+                control_results = process_checkpoint_controls(status.parent, args.session, now, project_root=root)
+                if control_results:
+                    latest = control_results[-1]
+                    if any(result.get("requeued") for result in control_results):
+                        notified = ("", 0)
+                    state.update(control_action=latest["action"], control_status=latest["status"], control_detail=latest["detail"])
+                    if latest.get("job_state"):
+                        state["checkpoint_state"] = latest["job_state"]
+                reconcile_checkpoint_orders(root, args.session)
+                suppressed = checkpoint_suppressed(root, args.session)
+                snapshot, current_checkpoint = checkpoint_snapshot(root, args.session, now=now)
+                if current_checkpoint:
+                    state["checkpoint_state"] = current_checkpoint
+                if snapshot:
+                    state["checkpoint_job"] = snapshot
+                if suppressed:
+                    state["checkpoint_suppressed"] = True
                 if running:
                     activate = False
-                if activate and ready and not running:
+                if activate and ready and not running and not suppressed:
                     send("/goal Continue the open deliveries in docs/devin-goal.md from the last committed checkpoint. Make the next concrete code change.")
                     activate = False
-                elif empty >= 2 and state["state"] not in ("waiting_permission", "paused"):
+                elif not suppressed and empty >= 2 and state["state"] not in ("waiting_permission", "paused"):
                     state["state"] = "empty_replies"
                     # One bounded redirection per idle period, only at the normal editor.
                     # Never dismiss a permission prompt or resubmit a tool action.
@@ -165,15 +335,13 @@ def main():
                     state["state"] = "no_recent_activity"
                 inbox = root / "qq-inbox/requests.sqlite"
                 if accepts_guidance and "Goal paused" not in footer and inbox.exists():
-                    with sqlite3.connect(inbox.as_uri() + "?mode=ro", uri=True, timeout=2) as db:
-                        row = db.execute("SELECT id FROM owner_request WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
-                    if row and re.fullmatch("[0-9a-f]{32}", row[0]) and (row[0] != notified[0] or now - notified[1] >= 300):
+                    dispatch_id = select_dispatch_id(inbox, checkpoint_path(root), args.session)
+                    row = (dispatch_id,) if dispatch_id else None
+                    if row and (row[0] != notified[0] or now - notified[1] >= 300):
                         # Send only a generated ID through the terminal. The original text
                         # is data in the private inbox and cannot become terminal keystrokes.
-                        send("Owner QQ work order: run python3 -m assistant_cli.project_requests take " + row[0]
-                             + ". Handle this request in context now. Report a brief actual result on stdin to "
-                             + "python3 -m assistant_cli.project_requests finish " + row[0]
-                             + " (or failed with a reason), then continue your goal.")
+                        instruction = dispatch_instruction(row[0], is_checkpoint_order(checkpoint_path(root), row[0], args.session))
+                        send(instruction)
                         notified = (row[0], now)
             else:
                 state["state"] = "unexpected_program"
