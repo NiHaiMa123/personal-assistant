@@ -1,0 +1,20 @@
+[Unit]
+Description=Check public offer terms for the existing QQ morning brief
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=pa-offer-review
+Group=pa-qq
+StateDirectory=pa-offer-review
+StateDirectoryMode=0750
+WorkingDirectory=@CODE@
+ExecStart=/usr/bin/python3 -B -m assistant_cli.brief_offer_addendum collect --cache /var/lib/pa-offer-review/latest.json
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+InaccessiblePaths=-/var/lib/pa-qq -/var/lib/pa-qq-report -/var/lib/pa-qq-chat -/var/lib/pa-owner-agent
+TimeoutStartSec=30s
+UMask=0027

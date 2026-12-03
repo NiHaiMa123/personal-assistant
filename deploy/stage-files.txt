@@ -197,3 +197,6 @@ assistant_cli/history_review_timer.py
 deploy/systemd/pa-qq-history-review.service
 deploy/systemd/pa-qq-history-review.timer
 assistant_cli/qq_public_subtitles.py
+assistant_cli/brief_offer_addendum.py
+deploy/systemd/pa-offer-review.service
+deploy/systemd/pa-qq-publish.service.d/official-offers.conf
