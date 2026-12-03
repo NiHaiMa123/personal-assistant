@@ -5,7 +5,7 @@ import re
 
 from .backup import on_recovery_hold
 from .knowledge_public import PUBLIC_PAIRS
-from .knowledge_review import valid_label
+from .knowledge_review import REVIEW_CATEGORIES, valid_label
 from .public_brief import BEIJING
 
 
@@ -24,7 +24,10 @@ def question(text):
 def answer(db, selection, now):
     topic, version = selection
     def reply(status, text, citations=()):
-        return {"status": status, "text": text, "citations": list(citations)}
+        result = {"status": status, "text": text, "citations": list(citations)}
+        if status in REVIEW_CATEGORIES:
+            result["assessment"] = REVIEW_CATEGORIES[status]
+        return result
 
     if db is None:
         return reply("missing_store", "这次没有指定可回看的知识库。")

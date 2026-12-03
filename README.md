@@ -143,6 +143,16 @@ VPS 已接通本人 QQ 对话、图片识别、持久工作区、待办、公开
 
 在本地仓库执行 `python deploy/stage_release.py SSH别名 --verify-public`。该命令从当前提交读取 `deploy/stage-files.txt` 中逐个列明的文件，经 SSH 传入独立目录，先运行合成测试、定时器及离线加密恢复演练，选用 `--verify-public` 时，再用临时定时器实际唤醒知识补查程序两次。首次分别核验 Codex、Gemini CLI 的官方版本，第二次应返回空闲。最后用独立进程核对离线回答里的版本和链接。全部通过后保留在 `~/pa-staging/<完整提交号>`，可从该目录复跑 `sh deploy/check-stage.sh`。测试主机需要 Python 3.11+、GnuPG、tar 和用户级 systemd 管理器。SSH 主机密钥须已核对。
 
+本轮三个独立功能可先分别做无网络合成验收：
+
+    python3 deploy/stage_release.py SSH别名 --oneshot history-autoreview
+    python3 deploy/stage_release.py SSH别名 --oneshot bilibili-subtitle
+    python3 deploy/stage_release.py SSH别名 --oneshot public-search
+
+三个 oneshot 在临时 systemd 服务内使用合成数据；不连接 QQ、账号或生产数据库，也不下载视频。需要现场公开来源证据时，可在开发 checkout 另行运行 `python3 -m deploy.history_autoreview_oneshot --public`、`python3 -m deploy.bilibili_subtitle_oneshot --public` 或 `python3 -m deploy.public_search_oneshot --public`。这些公开探测只读 GitHub 发行信息、B 站公开视频字幕或公开搜索/文档页面；它们证明当时可用性，不是对第三方接口永久不变的断言。
+
+验收通过且确定最终提交后，具备既有 sudo 委托的发布者可从同一提交单独执行 `python3 deploy/stage_release.py SSH别名 --activate-owner-agent` 更新统一 QQ agent；该命令会检查忙碌轮次、安装对应提交的白名单代码并重启既有服务。回退时使用上一个已知良好提交执行同一发布入口。上述命令是否可执行取决于运维授权；开发分支的本地提交和 oneshot 通过不等于生产已经上线。
+
 ### 普通单聊问题的本机预览
 
 已绑定身份的调用方可以给 `MemoryReplies` 指定 `dialogue_session`，启用当前项目的自然语言记忆查询。也可通过标准输入在本地预览一条虚构事件：

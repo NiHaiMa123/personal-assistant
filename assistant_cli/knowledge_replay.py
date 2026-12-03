@@ -9,7 +9,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import knowledge_queue as queue
-from .knowledge_review import valid_label
+from .knowledge_review import review_category, valid_label
 from .backup import on_recovery_hold
 
 
@@ -24,7 +24,8 @@ def init(db):
         CREATE TABLE IF NOT EXISTS knowledge_result (
             job_id INTEGER PRIMARY KEY REFERENCES knowledge_job(id),
             topic TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL,
-            finding TEXT, citations TEXT NOT NULL, change_preview INTEGER NOT NULL
+            finding TEXT, citations TEXT NOT NULL, change_preview INTEGER NOT NULL,
+            category TEXT NOT NULL DEFAULT ""
         );
         CREATE INDEX IF NOT EXISTS knowledge_result_pair ON knowledge_result(topic, version, job_id);
         CREATE TABLE IF NOT EXISTS public_release_check (
@@ -40,6 +41,19 @@ def init(db):
             PRIMARY KEY(product,url)
         );
     """)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(knowledge_result)")}
+    if "category" not in columns:
+        db.execute("ALTER TABLE knowledge_result ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+    pending_migration = db.execute("""SELECT count(*) FROM knowledge_result
+        WHERE category='' AND status IN ('confirmed','community_only','conflict','missing_source')""").fetchone()[0]
+    if pending_migration:
+        for status, category in (
+            ("confirmed", "confirmed_fact"), ("community_only", "community_clue"),
+            ("conflict", "unverified_mechanism"), ("missing_source", "unverified_mechanism"),
+        ):
+            db.execute("UPDATE knowledge_result SET category=? WHERE category='' AND status=?", (category, status))
+    if db.in_transaction:
+        db.commit()
 
 
 def read_catalog(path):
@@ -133,12 +147,13 @@ def finish_review(db, ticket, rows, *, clock=time.time, resolve_checked=None):
         previous = db.execute("""SELECT status, finding FROM knowledge_result
             WHERE topic=? AND version=? ORDER BY job_id DESC LIMIT 1""", (topic, version)).fetchone()
         change = previous is not None and tuple(previous) != (status, finding)
+        category = review_category(status) or ""
         db.execute("""INSERT INTO knowledge_result
-            (job_id, topic, version, status, finding, citations, change_preview)
-            VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (job[0], topic, version, status, finding, json.dumps(citations), change))
+            (job_id, topic, version, status, finding, citations, change_preview, category)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (job[0], topic, version, status, finding, json.dumps(citations), change, category))
         return {"topic": topic, "version": version, "status": status, "finding": finding,
-                "citations": citations, "change_preview": change}
+                "citations": citations, "change_preview": change, "assessment": category or None}
 
 
 def main(argv=None):

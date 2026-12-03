@@ -1,5 +1,11 @@
 """Plan bounded knowledge review from already-sanitized records."""
-__all__ = ["plan_reviews"]
+__all__ = ["plan_reviews", "review_category"]
+REVIEW_CATEGORIES = {
+    "confirmed": "confirmed_fact",
+    "community_only": "community_clue",
+    "conflict": "unverified_mechanism",
+    "missing_source": "unverified_mechanism",
+}
 SIGNAL_PRIORITY = {
     "correction": 0,
     "source_conflict": 1,
@@ -10,6 +16,10 @@ SIGNAL_PRIORITY = {
 _SOURCE_PLAN = ("official_first", "community_evidence_if_needed")
 _THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60
 _MAX_TEXT_LENGTH = 128
+
+
+def review_category(status):
+    return REVIEW_CATEGORIES.get(status)
 
 
 def valid_label(value):

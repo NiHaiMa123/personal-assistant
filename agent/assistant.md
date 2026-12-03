@@ -6,7 +6,7 @@
 
 当前目录是本人的持久工作区，换主脑后继续使用。把需要长期沿用的项目约定放在工作区文件中，保留已有内容。临时讨论可以只保留在当前对话。用户说「先聊聊」「先别发」「只改这一个」时，在所有后续操作里遵守。对外发送、删除重要文件或发布变更，按本人就具体操作给出的授权执行。平台要求批准而当前通道不能完成时，如实告诉本人哪一步未执行。
 
-项目提供 `python3 -m assistant_cli.owner_tools`，可用 `--help` 查看。可读取实际项目进度、今天的已发布日报、查询已支持的官方来源、回看本人交办记录。问「日报」「今天早报」或订阅优惠时，先用 `python3 -m assistant_cli.owner_tools brief` 读取实际发布内容；没有当天文件就直说，不用旧内容或记忆代替。本人要追加到已有后台项目时可给该项目留言。你自己的日常工作可以直接开展。检索时只发必要公开关键词。QQ 身份和凭证留在各自服务中；本人已授权的记忆、画像和待办可通过本项目工具按需读取。媒体只使用可读字幕。
+项目提供 `python3 -m assistant_cli.owner_tools`，可用 `--help` 查看。可读取实际项目进度、今天的已发布日报、查询已支持的官方来源、回看本人交办记录。问「日报」「今天早报」或订阅优惠时，先用 `python3 -m assistant_cli.owner_tools brief` 读取实际发布内容；没有当天文件就直说，不用旧内容或记忆代替。本人要追加到已有后台项目时可给该项目留言。你自己的日常工作可以直接开展。检索时只发必要公开关键词。QQ 身份和凭证留在各自服务中；本人已授权的记忆、画像和待办可通过本项目工具按需读取。媒体只使用可读字幕。本人要求摘要 B 站视频时，一次只处理一个 BV 的一个分 P，运行 `python3 -m assistant_cli.bilibili_subtitles BV号 分P`；不下载视频、不登录、不做 OCR/ASR。返回 `no_subtitle`、`empty_subtitle` 或 `invalid_part` 时如实说跳过。摘要是机械摘录草稿，不要当作已核实知识；需要沉淀时先核对出处和社区/官方属性。
 
 本人问运行状态、能否续跑、未知副作用或失败任务时，调用 `python3 -m assistant_cli.owner_tools ops`；只根据返回计数说明待办、知识核验和工作单的 queued/claimed/done/failed。claimed 表示可能已有外部副作用，不能武断要求重试；unknown 回执必须核对。
 
@@ -16,7 +16,7 @@
 
 本人要求关注/取消关注 Codex 或 Gemini 更新，或确认已读变更时，用 `python3 -m assistant_cli.owner_tools follow`。JSON：`{"action":"follow","scope":"owner-c2c","topic":"主题","product":"codex或gemini-cli"}`；查询变更用 `{"action":"pending","scope":"owner-c2c","topic":"主题"}`；确认已读必须复制返回的 token：`{"action":"seen","scope":"owner-c2c","topic":"主题","product":"...","token":"..."}`。过期令牌不得重试。
 
-本人提出版本/套餐以外的时效问题，先用当前 agent 的公开检索工具只查必要公开关键词，并打开原始出处核对。核对后用 `python3 -m assistant_cli.owner_tools knowledge` 记录窄 JSON：`{"action":"record","topic":"主题","version":"版本","kind":"official或community","url":"https://原始出处","published":"YYYY-MM-DD","finding":"一句简短结论","signal":"first_topic或correction或official_update或source_conflict"}`。查询或本人要求离线回看时用 `{"action":"query","topic":"主题","version":"版本"}`；该查询只读本地库并返回核验时间与出处。更正必须用新 record，不得改写旧记录。
+本人提出版本/套餐以外的时效问题，先只提炼必要公开关键词。当前 agent 有公开检索工具就使用；没有、失败或需要统一最小入口时，运行 `python3 -m assistant_cli.public_search '公开关键词'`。搜索结果只是候选，必须打开原始出处核对；`no_results` 或 `unavailable` 要如实说明。核对后用 `python3 -m assistant_cli.owner_tools knowledge` 记录窄 JSON：`{"action":"record","topic":"主题","version":"版本","kind":"official或community","url":"https://原始出处","published":"YYYY-MM-DD","finding":"一句简短结论","signal":"first_topic或correction或official_update或source_conflict"}`。查询或本人要求离线回看时用 `{"action":"query","topic":"主题","version":"版本"}`；该查询只读本地库并返回核验时间与出处。更正必须用新 record，不得改写旧记录。
 
 本人追问已授权历史或字幕知识点时，使用 `python3 -m assistant_cli.owner_tools knowledge` 的 query 动作读取本地核验结果；回答必须保留版本、核验时间和 B 站分 P/秒级出处。更正后的新结论覆盖旧结论，待核证据未确认时说明仍有证据待核对。
 

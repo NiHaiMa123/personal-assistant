@@ -1,0 +1,18 @@
+[Unit]
+Description=Review explicitly authorized personal-assistant history evidence
+
+[Service]
+Type=oneshot
+User=pa-brain
+Group=pa-qq
+WorkingDirectory=@CODE@
+StateDirectory=pa-qq-chat
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B -m assistant_cli.history_review_timer --input /var/lib/pa-qq-chat/history-input/conversation.sqlite3 --knowledge-db /var/lib/pa-qq-chat/knowledge.sqlite --catalog /etc/pa-history-review/catalog.json
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+InaccessiblePaths=-/var/lib/pa-brain -/var/lib/pa-qq -/var/lib/pa-qq-memory -/var/lib/pa-owner-agent -/run/pa-owner-agent -/run/pa-qq-chat
+UMask=0077

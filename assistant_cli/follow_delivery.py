@@ -1,10 +1,11 @@
 """Mediated proactive delivery ledger for public follow-up notifications."""
 import json
+import os
 import re
 import sqlite3
 import time
 
-from . import follow_tool
+from . import follow_tool, knowledge_public
 from .__main__ import connect, state_path
 from .backup import on_recovery_hold
 
@@ -13,6 +14,11 @@ CREATE TABLE IF NOT EXISTS release_follow_delivery(
  token TEXT PRIMARY KEY, scope TEXT NOT NULL, topic TEXT NOT NULL,
  product TEXT NOT NULL, check_id INTEGER NOT NULL, state TEXT NOT NULL,
  attempted INTEGER NOT NULL, receipt TEXT
+);
+CREATE TABLE IF NOT EXISTS release_follow_delivery_event(
+ generation TEXT NOT NULL, scope TEXT NOT NULL, topic TEXT NOT NULL,
+ product TEXT NOT NULL, first_check INTEGER NOT NULL,
+ PRIMARY KEY(generation, scope, topic, product, first_check)
 )
 """
 
@@ -25,9 +31,25 @@ def _valid_token(token):
     return isinstance(token, str) and re.fullmatch("[0-9a-f]{64}", token)
 
 
+def _event_start(db, item):
+    # Receipt tokens remain tied to the exact check for acknowledgement.
+    # Delivery identity instead follows the start of a run of the same tag.
+    topic, version = knowledge_public.RELEASE_PAIRS[item["product"]]
+    tag, check_id = item["tag"], item["check_id"]
+    return db.execute("""SELECT j.id,j.completed
+        FROM public_release_check c JOIN knowledge_job j ON j.id=c.job_id
+        WHERE j.topic=? AND j.version=? AND c.tag=? AND j.id<=?
+          AND j.id>COALESCE((SELECT MAX(old.id) FROM public_release_check x
+              JOIN knowledge_job old ON old.id=x.job_id
+              WHERE old.topic=? AND old.version=? AND x.tag<>? AND old.id<?),0)
+        ORDER BY j.id LIMIT 1""",
+        (topic,version,tag,check_id,topic,version,tag,check_id)).fetchone()
+
+
 def claim(db, knowledge, scope, now, limit=3):
     if not 1 <= limit <= 5:
         raise ValueError("invalid follow delivery batch")
+    cutoff = int(os.environ.get("PA_FOLLOW_DELIVERY_CUTOFF", "0"))
     _init(db)
     db.execute("BEGIN IMMEDIATE")
     claimed = []
@@ -38,6 +60,17 @@ def claim(db, knowledge, scope, now, limit=3):
             token = item.get("token")
             check_id = item.get("check_id")
             if not _valid_token(token) or not isinstance(check_id, int):
+                continue
+            watch = db.execute("""SELECT generation FROM release_follow
+                WHERE scope=? AND topic=? AND product=?""",
+                (scope,item["topic"],item["product"])).fetchone()
+            event = _event_start(knowledge, item)
+            if not watch or not event or not cutoff < event[1] <= now:
+                continue
+            fresh = db.execute("""INSERT OR IGNORE INTO release_follow_delivery_event
+                 (generation,scope,topic,product,first_check) VALUES(?,?,?,?,?)""",
+                 (watch[0],scope,item["topic"],item["product"],event[0])).rowcount
+            if not fresh:
                 continue
             inserted = db.execute("""INSERT OR IGNORE INTO release_follow_delivery
                 (token,scope,topic,product,check_id,state,attempted,receipt)

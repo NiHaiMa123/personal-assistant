@@ -1,0 +1,9 @@
+[Unit]
+Description=Review authorized history every 15 minutes without reading QQ history
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+
+[Install]
+WantedBy=timers.target

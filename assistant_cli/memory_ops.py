@@ -171,31 +171,129 @@ def effective_rows(rows,at):
     return out
 
 
+def _compact_text(text):
+    return re.sub(r"[^\w\u4e00-\u9fff]+","",(text or "").casefold())
+
+
+_QUESTION_NOISE=re.compile("请问|我想知道|你知道|告诉我|我的|我们|一下|需不需要|要不要|能不能|应该|应当|可以|什么时候|啥时候|几时|怎么办|是什么|什么是|怎样|怎么|如何|何时|几点|哪天|多少|为什么|吗|呢|吧|啊|了")
+_TEMPORAL=re.compile(r"下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|早上|上午|中午|下午|晚上|晚间|凌晨|每天|通常|一般|以后|常常|经常|\d{1,2}[:：]\d{2}|\d{1,2}点(?:半|\d{1,2}分?)?")
+
+
+def _questionless(text):
+    return _QUESTION_NOISE.sub("",_compact_text(text))
+
+
+def _content_without_temporal(text):
+    return _compact_text(_TEMPORAL.sub("",(text or "").casefold()))
+
+
+def _key_core(key):
+    core=_compact_text(key)
+    for suffix in ("时间","安排","习惯","偏好","方式","方法","步骤"):
+        if core.endswith(suffix) and len(core)>len(suffix)+1:
+            core=core[:-len(suffix)]
+    return core
+
+
+def _lcs_len(left,right):
+    if not left or not right: return 0
+    previous=[0]*(len(right)+1)
+    best=0
+    for a in left:
+        current=[0]
+        for index,b in enumerate(right,1):
+            length=previous[index-1]+1 if a==b else 0
+            best=max(best,length)
+            current.append(length)
+        previous=current
+    return best
+
+
+def _shared_concept(query,hay):
+    groups=(("写作","创作","文稿","写东西"),("整理","打扫","清洁","家务","阳台","大扫除"),
+            ("运动","锻炼","羽毛球","跑步"),("读书","阅读","看书"),
+            ("晨报","早报","日报","简报","brief"))
+    for group in groups:
+        if any(word in query for word in group) and any(word in hay for word in group):
+            return True
+    return False
+
+
+def _time_terms(text):
+    patterns=(r"周[一二三四五六日天]",r"星期[一二三四五六日天]",r"早上|上午|中午|下午|晚上|晚间",r"\d{1,2}[:：]\d{2}",r"\d{1,2}点(?:半|\d{1,2}分?)?")
+    return [term for pattern in patterns for term in re.findall(pattern,text or "")]
+
+
+def _time_overlap(query,hay):
+    return any(term in (hay or "") for term in _time_terms(query))
+
+
+
+_TIME_ASK=re.compile(r"什么时候|啥时候|何时|几时|几点|哪天|周几|何日")
+_LOOKUP=re.compile(r"我的|我(?:的|之前|上次|平时|一般|通常|以前|保存|记下|设定|定的)|你(?:记[得住]|之前记)|(?:查|找|看|翻|按|照)(?:一下)?(?:我|已|之前|保存|记录|记忆)|已保存|存过|记过|保存的|记录的|是多少|是什么|在哪(?:里)?")
+_PROCEDURE=re.compile(r"怎么|如何|怎样|怎么办|步骤|教程|什么时候|啥时候|何时|几时|几点|哪天|周几|会不会|会下|会有")
+_AVAILABILITY=re.compile(r"适合(?:约|安排)?(?:谈|讨论|开会|会面)|(?:约|安排|腾出|空出).{0,6}(?:讨论|会议|开会|会面|时间)|(?:有|没)时间|我.{0,10}(?:能|要|想).{0,5}(?:约|安排)")
+_BRIEF_TERMS=r"晨报|早报|日报|简报|brief"
+
+def _retrieval_score(query,row):
+    raw=query or ""
+    compact=_compact_text(raw)
+    questionless=_questionless(raw)
+    content_query=_QUESTION_NOISE.sub("",_content_without_temporal(raw))
+    key=_compact_text(row["key"])
+    key_core=_key_core(row["key"])
+    value=_compact_text(row["value"])
+    hay=_compact_text(row["key"]+" "+row["value"])
+    explicit=bool(_LOOKUP.search(raw))
+    procedural=bool(_PROCEDURE.search(raw))
+    temporal_key=bool(key and not _content_without_temporal(row["key"]))
+    time_question=bool(_TIME_ASK.search(raw))
+    availability=bool(_AVAILABILITY.search(raw))
+    time_related=row["kind"] in ("preference","habit") and row["key"].endswith("时间")
+    concept=_shared_concept(compact,hay)
+    direct=0
+    if len(key)>=2 and (key in compact or key in questionless):
+        # Keep precise stored procedures, but mentioning a bare noun or weekday
+        # in a different question is not sufficient evidence of recall intent.
+        if ((len(key)>=4 and not temporal_key) or explicit or key==questionless or
+            (not procedural and not temporal_key and len(questionless)-len(key)<=1)):
+            direct=120
+    if not direct and len(key_core)>=2 and key_core in questionless:
+        if key_core==questionless or explicit or (key_core!=key and time_question):
+            direct=105
+    if len(value)>=2 and (value in compact or value in questionless):
+        direct=max(direct,100)
+    if not direct and any(len(key_core)>n and key_core[-n:] in questionless for n in (4,3,2)):
+        overlap=_lcs_len(content_query,_content_without_temporal(row["value"]))
+        if overlap>=4:
+            direct=35+min(15,overlap)
+    if direct:
+        return direct+(10 if concept else 0)
+    if concept and ((time_question and bool(re.search(_BRIEF_TERMS,compact) and re.search(_BRIEF_TERMS,hay)))
+                    or (row["kind"] in ("preference","habit") and (time_question or availability or not procedural))):
+        return 60+(10 if _time_overlap(raw,row["key"]+" "+row["value"]) else 0)
+    if time_related and availability:
+        if _time_overlap(raw,row["key"]+" "+row["value"]):
+            return 35
+        if not _time_terms(raw):
+            return 25
+    return 0
+
+
 def search(db,*,scope,query,now,limit=8):
     rows=db.execute("""SELECT * FROM memory WHERE scope=? AND since<=? AND (superseded IS NULL OR superseded>?)
         AND (expires IS NULL OR expires>?)""",(scope,now,now,now)).fetchall()
     rows=effective_rows(rows,now)
-    terms=[t.casefold() for t in re.findall(r"[\w\u4e00-\u9fff]+",query or "")][:8]
-    synonym_groups=(("写","写作","创作","文稿"),("整理","打扫","清洁","家务","阳台","大扫除"),
-                    ("运动","锻炼","羽毛球","跑步"),("读","读书","阅读","看书"))
-    scheduling=bool(re.search(r"讨论|会议|约|安排|腾出|空出|时间|什么时候|何时|哪天|周几",query or ""))
     ranked=[]
     for row in rows:
-        hay=(row["key"]+" "+row["value"]).casefold()
-        hits=sum(t in hay for t in terms)
-        boost=2 if row["kind"] in ("preference","habit","decision") else 0
-        if scheduling and row["kind"] in ("preference","habit") and row["key"].endswith("时间"):
-            boost+=2
-        for group in synonym_groups:
-            if any(word in (query or "") for word in group) and any(word in hay for word in group):
-                boost+=3
-                break
-        if terms and not hits and not boost: continue
-        ranked.append((hits+boost,row["since"],row["id"],row))
+        score=_retrieval_score(query,row)
+        if score:
+            ranked.append((score,row["since"],row["id"],row))
     ranked.sort(reverse=True)
+    if ranked and ranked[0][0]>=50:
+        ranked=[item for item in ranked if item[0]>=40]
     fields=("id","kind","key","value","source","since","valid_from","valid_to","record_role","assertion","source_message_id")
     return [{k:r[k] for k in fields} for *_,r in ranked[:limit]]
-
 
 def record_event(db,*,scope,message_id,session,content,attachments=None,now):
     with atomic(db):

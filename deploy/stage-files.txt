@@ -11,10 +11,12 @@ assistant_cli/__init__.py
 assistant_cli/__main__.py
 assistant_cli/backup.py
 assistant_cli/backup_archive.py
+assistant_cli/bilibili_subtitles.py
 assistant_cli/caption_review.py
 assistant_cli/caption_handoff.py
 assistant_cli/context.py
 assistant_cli/conversation_evidence.py
+assistant_cli/history_autoreview.py
 assistant_cli/daily_brief.py
 assistant_cli/follow_tool.py
 assistant_cli/follow_delivery.py
@@ -37,6 +39,7 @@ assistant_cli/phone_location.py
 assistant_cli/location_pairing.py
 assistant_cli/profile.py
 assistant_cli/profile_dialogue.py
+assistant_cli/public_search.py
 assistant_cli/public_brief.py
 assistant_cli/public_highlight.py
 assistant_cli/queue_recovery.py
@@ -71,6 +74,7 @@ deploy/check-media-quota.sh
 deploy/fixture_ffmpeg.py
 deploy/media_captions_oneshot.py
 deploy/caption_handoff_oneshot.py
+deploy/bilibili_subtitle_oneshot.py
 deploy/media_quota_probe.py
 deploy/run-media-sandbox.sh
 deploy/check-public-knowledge.sh
@@ -113,7 +117,9 @@ deploy/profile_dialogue_oneshot.py
 deploy/reset_thread_oneshot.py
 deploy/terms_oneshot.py
 deploy/history_review_oneshot.py
+deploy/history_autoreview_oneshot.py
 deploy/public_plan_dialogue_oneshot.py
+deploy/public_search_oneshot.py
 deploy/recovery_fixture.py
 deploy/stage-files.txt
 deploy/stage_release.py
@@ -147,8 +153,10 @@ tests/test_authorized_knowledge_echo.py
 tests/test_agent_runtime.py
 tests/test_qq_slow_reply.py
 tests/test_caption_review.py
+tests/test_bilibili_subtitles.py
 tests/test_context.py
 tests/test_conversation_evidence.py
+tests/test_history_autoreview.py
 tests/test_core.py
 tests/test_dev_session.py
 tests/test_daily_brief.py
@@ -166,6 +174,7 @@ tests/test_public_highlight.py
 tests/test_project_requests.py
 tests/test_project_control.py
 tests/test_profile_wiring.py
+tests/test_public_search.py
 tests/test_profile_review.py
 tests/test_qq_digest.py
 tests/test_qq_memory.py
@@ -184,3 +193,6 @@ tests/test_owner_context.py
 tests/test_memory_ops.py
 tests/test_follow_tool.py
 tests/test_follow_delivery.py
+assistant_cli/history_review_timer.py
+deploy/systemd/pa-qq-history-review.service
+deploy/systemd/pa-qq-history-review.timer

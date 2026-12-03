@@ -77,6 +77,23 @@ class SourceReplayTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM knowledge_result").fetchone()[0], 0)
         self.assertEqual(self.run_sources(self.source("fresh"))["finding"], "fresh")
 
+
+    def test_legacy_result_rows_gain_review_category_without_leaving_transaction(self):
+        legacy = sqlite3.connect(self.root/"legacy.sqlite")
+        self.addCleanup(legacy.close)
+        queue.init(legacy)
+        legacy.execute("""CREATE TABLE knowledge_result(
+            job_id INTEGER PRIMARY KEY REFERENCES knowledge_job(id),
+            topic TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL,
+            finding TEXT, citations TEXT NOT NULL, change_preview INTEGER NOT NULL)""")
+        legacy.execute("INSERT INTO knowledge_job VALUES(1,'fiction','v1','00000000000000000000000000000000',200,100)")
+        legacy.execute("INSERT INTO knowledge_result VALUES(1,'fiction','v1','confirmed','yes','[]',0)")
+        legacy.commit()
+        replay.init(legacy)
+        self.assertFalse(legacy.in_transaction)
+        row = legacy.execute("SELECT category FROM knowledge_result WHERE job_id=1").fetchone()
+        self.assertEqual(row, ("confirmed_fact",))
+
     def test_catalog_accepts_bounded_metadata_and_rejects_unexpected_fields(self):
         path = self.root / "catalog.json"
         row = self.source("22")

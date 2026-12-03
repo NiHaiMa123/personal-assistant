@@ -68,6 +68,7 @@ case "$4" in
         printf 'VPS media captions oneshot passed for %s\n' "$1"
         exit 0 ;;
     caption-handoff) drill=deploy.caption_handoff_oneshot ;;
+    bilibili-subtitle) drill=deploy.bilibili_subtitle_oneshot ;;
     follow-delivery) drill=deploy.follow_delivery_oneshot ;;
     abcd-memory) drill=deploy.abcd_memory_oneshot ;;
     continuity-slice1) drill=deploy.continuity_slice1_oneshot ; timeout=590s ;;
@@ -79,11 +80,13 @@ case "$4" in
     profile-dialogue) drill=deploy.profile_dialogue_oneshot ;;
     reset-thread) drill=deploy.reset_thread_oneshot ;;
     history-review) drill=deploy.history_review_oneshot ;;
+    history-autoreview) drill=deploy.history_autoreview_oneshot ;;
     backup-archive) drill=deploy.backup_archive_oneshot ;;
     task-intake) drill=deploy.task_intake_oneshot ;;
     plan-terms) drill=deploy.terms_oneshot ;;
     public-plan-dialogue) drill=deploy.public_plan_dialogue_oneshot
         families="AF_UNIX AF_INET AF_INET6"; timeout=75s ;;
+    public-search) drill=deploy.public_search_oneshot ;;
     phone-location) drill=deploy.phone_location_oneshot ;;
     full) drill= ;;
     *) exit 2 ;;
@@ -169,7 +172,7 @@ def main(argv=None):
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--verify-public", action="store_true", help="also test the fixed public release API")
     parser.add_argument("--verify-media-quota", action="store_true", help="exercise a transient isolated 8 MiB filesystem")
-    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "devin-session", "profile-dialogue", "reset-thread", "history-review", "backup-archive", "task-intake", "plan-terms", "public-plan-dialogue", "phone-location", "location-pairing", "media-captions", "caption-handoff", "follow-delivery", "abcd-memory"), help="run just one transient service from the committed bundle")
+    parser.add_argument("--oneshot", choices=("brief-highlight", "qq-dialogue", "devin-session", "profile-dialogue", "reset-thread", "history-review", "history-autoreview", "backup-archive", "task-intake", "plan-terms", "public-plan-dialogue", "public-search", "phone-location", "location-pairing", "media-captions", "caption-handoff", "bilibili-subtitle", "follow-delivery", "abcd-memory"), help="run just one transient service from the committed bundle")
     parser.add_argument("--update-qq-model", action="store_true", help="update the running model service only")
     parser.add_argument("--activate-owner-agent", action="store_true", help="start the project-backed native agent and connect QQ")
     parser.add_argument("--model-user", help="existing dedicated nonroot VPS account for the public highlight")
