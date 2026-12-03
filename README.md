@@ -153,6 +153,8 @@ VPS 已接通本人 QQ 对话、图片识别、持久工作区、待办、公开
 
 验收通过且确定最终提交后，具备既有 sudo 委托的发布者可从同一提交单独执行 `python3 deploy/stage_release.py SSH别名 --activate-owner-agent` 更新统一 QQ agent；该命令会检查忙碌轮次、安装对应提交的白名单代码并重启既有服务。回退时使用上一个已知良好提交执行同一发布入口。上述命令是否可执行取决于运维授权；开发分支的本地提交和 oneshot 通过不等于生产已经上线。
 
+本人选定单条旧记录的 operator-only intake 另有独立无网络验收：`python3 deploy/stage_release.py SSH别名 --oneshot history-single-intake`。具体操作员交接、撤销和生产 pending 边界见 [对话与知识自维护设计](docs/dialogue-knowledge.md#本人选定单条旧记录的操作员交接)。
+
 ### 普通单聊问题的本机预览
 
 已绑定身份的调用方可以给 `MemoryReplies` 指定 `dialogue_session`，启用当前项目的自然语言记忆查询。也可通过标准输入在本地预览一条虚构事件：

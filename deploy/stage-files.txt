@@ -17,6 +17,7 @@ assistant_cli/caption_handoff.py
 assistant_cli/context.py
 assistant_cli/conversation_evidence.py
 assistant_cli/history_autoreview.py
+assistant_cli/history_single_intake.py
 assistant_cli/daily_brief.py
 assistant_cli/follow_tool.py
 assistant_cli/follow_delivery.py
@@ -118,6 +119,7 @@ deploy/reset_thread_oneshot.py
 deploy/terms_oneshot.py
 deploy/history_review_oneshot.py
 deploy/history_autoreview_oneshot.py
+deploy/history_single_intake_oneshot.py
 deploy/public_plan_dialogue_oneshot.py
 deploy/public_search_oneshot.py
 deploy/recovery_fixture.py
@@ -157,6 +159,7 @@ tests/test_bilibili_subtitles.py
 tests/test_context.py
 tests/test_conversation_evidence.py
 tests/test_history_autoreview.py
+tests/test_history_single_intake.py
 tests/test_core.py
 tests/test_dev_session.py
 tests/test_daily_brief.py

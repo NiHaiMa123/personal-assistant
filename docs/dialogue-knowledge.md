@@ -187,3 +187,29 @@ Linux 可另行运行 `sh deploy/check-media-quota.sh`。它需要可启动一�
 ### QQ 上的定时复盘入口
 
 `pa-qq-history-review.timer` 每 15 分钟处理显式授权的本机输入。它不使用 QQ 历史接口，不从聊天服务自动抓取原文，也没有外网；缺少输入或授权时直接跳过。输入保存在本机私有状态目录，每条授权仍由 `conversation_evidence` 检查主题、来源范围和有效期。不上传数据库。已支持的公共产品沿用原有官方复核服务；其他主题必须有匹配的已复核公开来源目录，缺来源时保留队列，不把猜测当结论。
+
+#### 本人选定单条旧记录的操作员交接
+
+此入口只用于本人在当次明确选出的一条旧记录，不扫描 QQ 历史、名单或账号资料。操作员在 VPS 本地用一个临时私有文件提供 `reference`、`summary`、`observed`，可另加 `signal`；不要把主题、版本、账号 ID 或整段聊天放入该文件。`reference` 只需是能区分这条记录的短本地标记，`summary` 是本人允许放在本机私有证据库的短摘要。公共主题和版本只放在命令行，输出不含 reference、summary 或授权编号。授权窗口最短 300 秒、最长 7200 秒；记录保留期最长 31 天，且仍受授权截止限制。
+
+```sh
+umask 077
+item=$(mktemp)
+# 用本地编辑器写入一条 JSON 后保存，例如：
+# {"reference":"OWNER_SELECTED_LOCAL_REF","summary":"OWNER_APPROVED_SHORT_PRIVATE_SUMMARY","observed":OBSERVED_UNIX,"signal":"first_topic"}
+# 下面三个尖括号值必须按本人当次选择替换；不要照抄示例时间。
+python3 -m assistant_cli.history_single_intake \
+  --topic '<PUBLIC_TOPIC>' --version '<PUBLIC_VERSION>' \
+  --since '<AUTHORIZED_START_UNIX>' --retention-seconds '<RETENTION_SECONDS>' --grant-seconds 1800 < "$item"
+rm -- "$item"
+```
+
+`--input` 省略时使用 live timer 期待的 `/var/lib/pa-qq-chat/history-input/conversation.sqlite3`。该库及父目录会设为仅 owner 可读写；命令不打印私有原文、引用、授权编号或路径内容。重复提交同一 record 返回 `already_recorded`，隔几秒重试也沿用未过期授权而不会延长窗口；改动内容必须用不同 reference。一个有效授权槽只放一条不同 record，第二条返回 `slot_occupied`，需等过期或明确撤销后再录入下一条。撤销当前单条授权而不需要知道授权编号：
+
+```sh
+python3 -m assistant_cli.history_single_intake --revoke
+```
+
+提交后确认 `/etc/pa-history-review/catalog.json` 已有同一公开主题/版本的已复核官方或社区来源。该目录只含公开 finding、URL、kind 和 published，不得含私聊引文、账号、reference、summary 或授权编号。具备既有 systemd 权限的发布者可等下一次 `pa-qq-history-review.timer`，或手工 `sudo systemctl start pa-qq-history-review.service`；本轮开发者不执行该启动。之后在**新的** QQ 风格会话问 `查知识 公开主题 | 版本`。回答应带官方/社区分类、北京时间核验时间和公开出处。真实单条生产输入与手机端显示在独立验证前仍标记 pending。
+
+最短隔离验收：`python3 -m deploy.history_single_intake_oneshot`；staging 入口为 `python3 deploy/stage_release.py SSH别名 --oneshot history-single-intake`。
