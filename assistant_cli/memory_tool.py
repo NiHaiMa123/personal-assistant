@@ -11,6 +11,14 @@ from .memory_ops import write_fact, search, forget, record_event, extract_one, r
 from .public_brief import BEIJING
 
 ACTIONS={"query","write","forget","extract"}
+OWNER_RECORD_SUBJECT = "这些记忆中的作息、偏好和计划属于当前与你聊天的本人，不属于助理。回复本人时用「你」转述，不能把记忆里的「我」当成助理自己。"
+
+def _records_payload(rows):
+    data = {"records": rows}
+    if rows:
+        data.update(record_subject="owner", attribution=OWNER_RECORD_SUBJECT)
+    return data
+
 
 def parse_time(value,now):
     if value is None: return None
@@ -38,7 +46,7 @@ def execute(db,session,scope,raw,now=None):
         if type(limit) is not int or not 1<=limit<=12: raise ValueError("invalid memory query limit")
         at=parse_time(data.get("at"),now) or now
         rows=search(db,scope=scope,query=str(data.get("query",""))[:500],now=at,limit=limit)
-        return {"status":"ok","scope":scope,"at":at,"records":rows,**revision_state(db,scope)}
+        return {"status":"ok","scope":scope,"at":at,**_records_payload(rows),**revision_state(db,scope)}
     if action=="extract":
         return extract_one(db,scope=scope,worker="qq-"+session[:12],now=now)
     if action=="write":
@@ -66,7 +74,7 @@ def context_path(path,scope,query,now=None,limit=6):
     now=int(time.time()) if now is None else int(now)
     try:
         with closing(connect(path)) as db:
-            return {"available":True,"records":search(db,scope=scope,query=query,now=now,limit=limit),**revision_state(db,scope)}
+            return {"available":True,**_records_payload(search(db,scope=scope,query=query,now=now,limit=limit)),**revision_state(db,scope)}
     except (OSError,sqlite3.Error,ValueError):
         return {"available":False,"records":[]}
 

@@ -26,6 +26,10 @@ class AvailabilityMemory(unittest.TestCase):
             def get(question):
                 packet=context_path(path,"owner",question,200)
                 return [result["key"] for result in packet["records"]]
+            packet = context_path(path,"owner","周三早上适合约讨论吗？",200)
+            self.assertEqual(packet["record_subject"], "owner")
+            self.assertIn("不属于助理", packet["attribution"])
+            self.assertNotIn("record_subject",context_path(path,"owner","周五上午适合约讨论吗？",200))
             self.assertEqual(get("周三早上适合约讨论吗？"), ["写作时间"])
             self.assertEqual(get("礼拜四上午适合约讨论吗？"), ["读书时间"])
             self.assertEqual(get("周三晚间适合约讨论吗？"), ["锻炼时间"])
