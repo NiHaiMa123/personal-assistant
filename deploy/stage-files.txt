@@ -219,3 +219,5 @@ tests/test_gemini_reset_bridge.py
 docs/gemini-reset-qq.md
 assistant_cli/qq_delivery_recovery.py
 tests/test_qq_delivery_recovery.py
+deploy/patch-goal-control-guard.py
+deploy/systemd/pa-project-goal.service.d/native-goal-guard.conf
