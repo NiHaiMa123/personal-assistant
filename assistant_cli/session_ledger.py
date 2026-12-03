@@ -23,6 +23,8 @@ import hashlib
 import json
 import sqlite3
 
+from .backup import on_recovery_hold
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS task(
     id INTEGER PRIMARY KEY, session TEXT NOT NULL, origin_turn INTEGER,
@@ -65,6 +67,8 @@ def connect(path):
 
 
 def init(db):
+    if on_recovery_hold(db):
+        return
     with db:
         db.executescript(SCHEMA)
     try:
@@ -218,6 +222,8 @@ def claim_deliveries(db, now, *, limit=2):
     """Atomically claim registered deliveries whose task revision still matches."""
     out = []
     with atomic(db):
+        if on_recovery_hold(db):
+            return out
         rows = db.execute(
             "SELECT d.* FROM delivery d JOIN task t ON t.id=d.task_id "
             "WHERE d.state='registered' AND t.revision=d.revision AND t.state IN ('active','done') "
@@ -236,6 +242,8 @@ def resumable_deliveries(db, now, *, limit=2):
     """Pre-send rows interrupted before any user-visible effect; upload may be redone."""
     out = []
     with atomic(db):
+        if on_recovery_hold(db):
+            return out
         rows = db.execute(
             "SELECT d.* FROM delivery d JOIN task t ON t.id=d.task_id "
             "WHERE d.state IN ('claimed','uploading','uploaded') AND t.revision=d.revision AND t.state IN ('active','done') "
@@ -250,6 +258,8 @@ def resumable_deliveries(db, now, *, limit=2):
 
 def mark_uploading(db, delivery_id, now):
     with atomic(db):
+        if on_recovery_hold(db):
+            return False
         return db.execute(
             "UPDATE delivery SET state='uploading',updated=? WHERE id=? AND state IN ('claimed','uploading')",
             (now, delivery_id)).rowcount == 1
@@ -268,6 +278,8 @@ def begin_send(db, delivery_id, now):
     The task revision is re-checked in the same transaction so a supplement
     that arrived during the upload strips this row's delivery qualification."""
     with atomic(db):
+        if on_recovery_hold(db):
+            return False
         return db.execute(
             "UPDATE delivery SET state='sending',updated=? WHERE id=? AND state='uploaded' "
             "AND EXISTS(SELECT 1 FROM task WHERE task.id=delivery.task_id "
@@ -301,6 +313,8 @@ def mark_failed(db, delivery_id, detail, now):
 def recover_interrupted(db, now):
     """After a transport daemon restart: anything past the send boundary becomes unknown."""
     with atomic(db):
+        if on_recovery_hold(db):
+            return {"unknown": 0, "released": 0}
         unknown = db.execute(
             "UPDATE delivery SET state='unknown',updated=?,detail='interrupted_after_send_boundary' "
             "WHERE state='sending'", (now,)).rowcount
