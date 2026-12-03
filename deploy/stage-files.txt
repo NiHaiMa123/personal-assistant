@@ -211,3 +211,11 @@ deploy/systemd/pa-gemini-reset-monitor.service
 deploy/systemd/pa-gemini-reset-monitor.timer
 docs/gemini-reset-monitor.md
 tests/test_gemini_reset_monitor.py
+assistant_cli/gemini_reset_bridge.py
+deploy/patch-gemini-quota-notifier.py
+deploy/systemd/pa-gemini-reset-monitor.service.d/public-handoff.conf
+deploy/systemd/pa-tibo-alert.service.d/gemini-verified.conf
+tests/test_gemini_reset_bridge.py
+docs/gemini-reset-qq.md
+assistant_cli/qq_delivery_recovery.py
+tests/test_qq_delivery_recovery.py
