@@ -18,6 +18,21 @@ def execute(db, session, raw, *, fetcher=None, now=None):
         items = watchers.list_watchers(db, status=status)
         return {"status": "ok", "watchers": items}
 
+    if action == "summary":
+        counts = {
+            str(st): int(cnt)
+            for st, cnt in db.execute("SELECT status, count(*) FROM watcher GROUP BY status")
+        }
+        return {
+            "status": "ok",
+            "watchers": {
+                "available": True,
+                "active": counts.get("active", 0),
+                "paused": counts.get("paused", 0),
+                "total": sum(counts.values()),
+            },
+        }
+
     if action == "add":
         item = watchers.add_watcher(
             db,
@@ -74,5 +89,11 @@ def execute(db, session, raw, *, fetcher=None, now=None):
 
 
 def execute_path(db_path, session, raw, *, fetcher=None, now=None):
+    data = json.loads(raw or "{}")
+    if not isinstance(data, dict):
+        raise ValueError("watch expects a JSON object")
+    if str(data.get("action") or "list").strip() == "summary":
+        summary = watchers.summary_readonly(db_path)
+        return {"status": "ok" if summary.get("available") else "unavailable", "watchers": summary}
     with closing(watchers.connect(db_path)) as db:
         return execute(db, session, raw, fetcher=fetcher, now=now)

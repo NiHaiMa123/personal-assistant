@@ -292,3 +292,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 - **队列不可核对精确语义与单次时间戳监控验收回归（2026-12-04 21:38:26 CST）**：
   1. 修复 `qq_chat._pending_work_order_counts()` 与 `reply()` 在队列文件缺失、权限不足或 SQLite 异常返回 `None` 时误将 `None` 折叠成 `0` 并误报「没有待处理或暂停工单」的缺陷，改为明确返回「当前未启用，暂时无法核对队列」（仅在只读聚合查询成功且确实为 0 时才确认空队列，不扩大任何 systemd/文件权限，不读工单正文）；
   2. 补充缺库、`PermissionError`、坏库/缺表、历史已完结空库与积压工单回归，以及可停、只发一次、仅含合成时间戳并彻底清理的 `watchers` 单次验收测试。
+
+- **混合查询数据源分离与单次动态监控可执行隔离夹具（PA-QA-WATCH-MIXED）**：
+  1. `watchers.summary_readonly()` 新增严格 `?mode=ro` 只读聚合计数（仅输出 `available`/`active`/`paused`/`total`，绝不导出订阅 URL/规则或把不可读猜为 `0`），并接入 `watcher_tool` (`action="summary"`)、`ops_tool` (`--watcher-db`)、`qq_chat` (`ops`/`host`/`jobs`)、`owner_mcp_server` 与对应 Skill，明确区分系统 systemd 单元 (`system_units`/`units`)、后台工作单 (`work_orders`) 与用户动态订阅 (`user_watchers`)；
+  2. 新增可执行隔离夹具 `tests/watcher_oneshot_acceptance_fixture.py` 与专项回归 `tests/test_watcher_oneshot_acceptance_fixture.py`：仅使用临时 DB/账本/策略目录、纯合成时间戳与最多 1 次调用的 `SingleShotSender`（失败记 `unknown` 且不重发，`finally` 停用并清理全部临时订阅；明确不使用无 `sender` 的 `watch check`），未改动/部署线上服务与真实订阅表。

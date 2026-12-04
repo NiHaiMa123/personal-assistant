@@ -16,7 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import watcher_tool
+from . import watcher_tool, watchers
 from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context, memory_tool, memory_extractor, schedule_tool, ops_broker, profile
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
@@ -189,6 +189,18 @@ class Conversation:
         except (OSError, sqlite3.Error):
             return None
 
+    def _ops_counts_summary(self):
+        counts = self._pending_work_order_counts()
+        work_orders = (
+            {"available": True, **counts}
+            if isinstance(counts, dict)
+            else {"available": False}
+        )
+        return {
+            "work_orders": work_orders,
+            "user_watchers": watchers.summary_readonly(self.watcher_db),
+        }
+
     def local_view(self, session, command):
         token = uuid4().hex
         with self.view_lock:
@@ -220,7 +232,8 @@ class Conversation:
                 return "项目控制操作未执行：" + str(exc)
         if name == "ops":
             return ops_tool.reply(task_db=self.task_db, knowledge_db=self.public_db, inbox_db=self.inbox,
-                              schedule_db=self.schedule_db, delivery_db=self.delivery_db)
+                                  schedule_db=self.schedule_db, delivery_db=self.delivery_db,
+                                  watcher_db=self.watcher_db)
         if name == "brief":
             report = daily_brief.read_current()
             if not report:
@@ -348,7 +361,13 @@ class Conversation:
         if name == "host":
             try:
                 endpoint = os.environ.get("PA_OPS_BROKER_SOCKET", ops_broker.SOCKET)
-                return json.dumps(ops_broker.exchange_broker(endpoint, {"action": "host_health"}), ensure_ascii=False)
+                data = ops_broker.exchange_broker(endpoint, {"action": "host_health"})
+                if isinstance(data, dict):
+                    data = dict(data)
+                    if isinstance(data.get("units"), dict):
+                        data["system_units"] = dict(data["units"])
+                    data.update(self._ops_counts_summary())
+                return json.dumps(data, ensure_ascii=False)
             except (OSError, ValueError) as exc:
                 return "宿主机状态暂不可用：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "jobs":
@@ -368,7 +387,11 @@ class Conversation:
                     req = {"action": "job_control", "job_id": data.get("job_id", ""), "control": data.get("control", ""), "updates": data.get("updates")}
                 else:
                     raise ValueError("unsupported jobs action")
-                return json.dumps(ops_broker.exchange_broker(endpoint, req), ensure_ascii=False)
+                res = ops_broker.exchange_broker(endpoint, req)
+                if action == "list" and isinstance(res, dict):
+                    res = dict(res)
+                    res.update(self._ops_counts_summary())
+                return json.dumps(res, ensure_ascii=False)
             except (OSError, ValueError) as exc:
                 return "后台任务操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "policy":

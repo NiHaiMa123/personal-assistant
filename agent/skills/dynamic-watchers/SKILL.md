@@ -15,8 +15,9 @@ description: 为本人按需新增、调整频率、暂停、静音或删除动�
 ## 常见操作（`action`）
 - `add`：`{"action":"add","name":"...","kind":"github_release","target":"owner/repo","interval_minutes":60,"rule":"..."}`（首次加入会静默采集初始基线，不刷屏推送）。
 - `list`：`{"action":"list"}` 查看当前监控列表与最近状态。
+- `summary`：`{"action":"summary"}` 仅读取用户动态订阅计数（`available`/`active`/`paused`/`total`），不导出目标地址；若 `available` 为 `false`，如实说明暂不可读，绝不把系统 systemd timer/path 当成动态订阅，也不猜测为 `0`。
 - `update`：`{"action":"update","id":"...","interval_minutes":120,"rule":"..."}` 修改频率或提取规则。
 - `pause` / `resume`：`{"action":"pause","id":"..."}` 暂停或恢复。
 - `mute`：`{"action":"mute","id":"...","mute_minutes":180}` 或传 `until` 时间戳静音单个监控项。
 - `remove`：`{"action":"remove","id":"..."}` 删除监控项。
-- `check`：`{"action":"check","id":"..."}`（或 `"id":"all"`）立即手动检查一次。
+- `check`：`{"action":"check","id":"..."}`（或 `"id":"all"`）仅用于手动检查并刷新本地基线/摘要；该工具路径不带 QQ 发件器（记为 `changed_no_sender`），不会主动推送 QQ 通知，定时推送由 `schedule_runner` 在注入 QQ sender 后执行。

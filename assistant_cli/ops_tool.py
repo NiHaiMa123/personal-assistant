@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+from . import watchers
+
 
 def _count(db, sql, args=()):
     try:
@@ -15,11 +17,14 @@ def _count(db, sql, args=()):
 
 
 def _open(path):
-    if not path or not Path(path).exists():
+    if not path:
         return None
     try:
-        return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
-    except (OSError, sqlite3.Error):
+        target = Path(path)
+        if not target.is_file():
+            return None
+        return sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    except (OSError, sqlite3.Error, ValueError):
         return None
 
 
@@ -39,13 +44,13 @@ def current_provider():
 
 
 def snapshot(task_db=None, knowledge_db=None, inbox_db=None, schedule_db=None, delivery_db=None,
-             provider=None, now=None):
+             provider=None, now=None, watcher_db=None):
     """Return counts and resumability markers, never titles, text or receipts."""
     now = int(time.time()) if now is None else int(now)
     result = {"now": now, "provider": provider or current_provider(),
               "tasks": {"available": False}, "knowledge": {"available": False},
               "work_orders": {"available": False}, "schedules": {"available": False},
-              "deliveries": {"available": False}}
+              "deliveries": {"available": False}, "watchers": watchers.summary_readonly(watcher_db)}
     db = _open(task_db)
     if db is not None:
         try:
@@ -115,8 +120,9 @@ def snapshot(task_db=None, knowledge_db=None, inbox_db=None, schedule_db=None, d
 
 
 def reply(*, task_db=None, knowledge_db=None, inbox_db=None, schedule_db=None, delivery_db=None,
-          provider=None, now=None):
-    data = snapshot(task_db, knowledge_db, inbox_db, schedule_db, delivery_db, provider, now)
+          watcher_db=None, provider=None, now=None):
+    data = snapshot(task_db, knowledge_db, inbox_db, schedule_db, delivery_db, provider, now,
+                    watcher_db=watcher_db)
     parts = [f"当前主脑：{data['provider']}。"]
     if data["tasks"].get("available"):
         t = data["tasks"]
@@ -134,6 +140,12 @@ def reply(*, task_db=None, knowledge_db=None, inbox_db=None, schedule_db=None, d
     if data["deliveries"].get("available"):
         d = data["deliveries"]
         parts.append(f"交付账本：artifact {d['artifacts']}，delivery {sum(d['states'].values())}，进行中任务 {d['tasks_open']}。")
+    if watcher_db is not None:
+        wt = data["watchers"]
+        if wt.get("available"):
+            parts.append(f"用户动态订阅：启用 {wt['active']}，停用 {wt['paused']}，共 {wt['total']}（不含系统服务/定时器）。")
+        else:
+            parts.append("用户动态订阅：暂不可读（未确认数量）。")
     if len(parts) == 1:
         return parts[0] + "本机没有可读的运行状态库。"
     if any(section.get("recovery_hold") for section in data.values() if isinstance(section, dict)):
@@ -154,16 +166,18 @@ def main(argv=None):
     parser.add_argument("--inbox-db")
     parser.add_argument("--schedule-db")
     parser.add_argument("--delivery-db")
+    parser.add_argument("--watcher-db")
     parser.add_argument("--provider")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     data = snapshot(args.task_db, args.knowledge_db, args.inbox_db, args.schedule_db,
-                    args.delivery_db, args.provider)
+                    args.delivery_db, args.provider, watcher_db=args.watcher_db)
     if args.json:
         print(json.dumps(data, ensure_ascii=False, sort_keys=True))
     else:
         print(reply(task_db=args.task_db, knowledge_db=args.knowledge_db, inbox_db=args.inbox_db,
-                    schedule_db=args.schedule_db, delivery_db=args.delivery_db, provider=args.provider))
+                    schedule_db=args.schedule_db, delivery_db=args.delivery_db,
+                    watcher_db=args.watcher_db, provider=args.provider))
 
 
 if __name__ == "__main__":

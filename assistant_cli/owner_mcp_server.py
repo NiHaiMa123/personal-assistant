@@ -89,7 +89,7 @@ TOOLS = [
     ("knowledge", "Query or maintain bounded public knowledge", KNOWLEDGE),
     ("reset", "Inspect or write reset announcement state", RESET),
     ("follow", "Manage followed public sources", FOLLOW),
-    ("ops", "Read local service operations summary", _schema({})),
+    ("ops", "Read local service operations and read-only user dynamic watcher counts", _schema({})),
     ("progress", "Read project progress context", _schema({})),
     ("project-control", "Control the background project runner", PROJECT_CONTROL),
     ("project-message", "Send an instruction to the background project runner", _schema({"instruction": {"type": "string", "minLength": 1, "maxLength": 1800}}, ("instruction",))),
@@ -102,7 +102,7 @@ TOOLS = [
          "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, ("query",))),
     ("deliver_file", "Register a workspace file for QQ delivery", _schema(
         {"path": {"type": "string"}, "mime": {"type": "string"}, "filename": {"type": "string"}, "name": {"type": "string"}}, ("path",))),
-    ("host", "Read live VPS memory, swap, disk, load, and core service health", _schema({})),
+    ("host", "Read live VPS memory, swap, disk, load, system units, and separate read-only work-order / user_watchers counts", _schema({})),
     ("jobs", "Inspect or control registered background jobs and monitor policy", action_schema(
         {"list", "status", "pause", "resume", "restart", "update_monitor_policy", "control"},
         {"job_id": STRING, "control": STRING, "updates": {"type": "object"}})),
@@ -113,8 +113,8 @@ TOOLS = [
          "context_window_tokens": INTEGER, "memory_budget_bytes": INTEGER,
          "idle_timeout": INTEGER, "turn_max_limit": INTEGER,
          "swap_fault_mib": INTEGER, "qq_grace_seconds": INTEGER})),
-    ("watch", "Subscribe, pause, update, mute, remove, or check dynamic release/web/JSON watchers", action_schema(
-        {"add", "list", "update", "pause", "resume", "mute", "remove", "check"},
+    ("watch", "Subscribe, summarize, pause, update, mute, remove, or check dynamic release/web/JSON watchers (check is manual-only without push sender)", action_schema(
+        {"add", "list", "summary", "update", "pause", "resume", "mute", "remove", "check"},
         {"id": STRING, "name": STRING, "kind": {"type": "string", "enum": ["github_release", "webpage_diff", "json_feed"]},
          "target": STRING, "interval_minutes": INTEGER, "rule": STRING, "mute_minutes": INTEGER, "until": TIME, "status": STRING})),
 ]

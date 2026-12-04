@@ -183,6 +183,34 @@ def list_watchers(db, status=None):
     return [dict(r) for r in rows]
 
 
+def summary_readonly(path):
+    """Return read-only aggregate active/paused/total counts, never targets or URLs."""
+    if not path:
+        return {"available": False}
+    try:
+        target = Path(path)
+        if not target.is_file():
+            return {"available": False}
+        db = sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    except (OSError, sqlite3.Error, ValueError):
+        return {"available": False}
+    try:
+        counts = {
+            str(status): int(count)
+            for status, count in db.execute("SELECT status, count(*) FROM watcher GROUP BY status")
+        }
+        return {
+            "available": True,
+            "active": counts.get("active", 0),
+            "paused": counts.get("paused", 0),
+            "total": sum(counts.values()),
+        }
+    except sqlite3.Error:
+        return {"available": False}
+    finally:
+        db.close()
+
+
 def update_watcher(db, ident, *, interval_minutes=None, rule=None, name=None, now=None):
     now = int(time.time()) if now is None else int(now)
     row = get_watcher(db, ident)

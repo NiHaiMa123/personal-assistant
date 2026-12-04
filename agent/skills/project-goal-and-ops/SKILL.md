@@ -7,7 +7,11 @@ description: 读取宿主机健康状态、控制已注册后台任务、读写�
 
 ## 宿主机实时健康（`host`）
 - 本人问 VPS 内存、Swap、硬盘、负载或核心服务状态时，调用 `host`（MCP 工具 `host` 或 `python3 -m assistant_cli.owner_tools host`）。
-- 直接依据返回的 `memory`（`mem_avail_mib` / `swap_used_mib` / `swap_total_mib`）、`disk`（`free_mib` / `used_pct`）和 `units` 回答。
+- 直接依据返回的 `memory`（`mem_avail_mib` / `swap_used_mib` / `swap_total_mib`）、`disk`（`free_mib` / `used_pct`）和 `system_units` / `units` 回答。
+- 严格区分三类独立数据，绝不混用或合并计数：
+  1. **系统单元（`system_units` / `units`）**：VPS systemd service/timer/path 等系统单元状态，**不是**用户的动态订阅。
+  2. **后台任务与工作单（`jobs` / `work_orders`）**：已登记的后台 Goal 与工单队列计数（若 `available` 为 `false`，如实说暂不可读，不猜为 `0`）。
+  3. **用户动态订阅（`user_watchers`）**：`host` / `jobs` / `ops` 返回的独立只读 `watchers.sqlite` 聚合计数（或调用 `watch` `{"action":"summary"}` / `{"action":"list"}`）；若 `available` 为 `false`，如实说明暂不可读、不猜测为 `0`，且汇报总数时绝不导出订阅目标 URL。
 
 ## 后台任务统一控制（`jobs` / `project-control`）
 - 优先使用 `jobs` 查看与控制所有已登记的后台 Goal 与任务：

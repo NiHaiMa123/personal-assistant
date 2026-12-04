@@ -294,5 +294,7 @@ tests/test_task_process.py
 tests/test_tasks.py
 tests/test_turn_preview.py
 tests/test_unified_ingress.py
+tests/test_watcher_oneshot_acceptance_fixture.py
 tests/test_watchers.py
 tests/test_workspace_browser.py
+tests/watcher_oneshot_acceptance_fixture.py
