@@ -28,14 +28,17 @@ def _gateway_suffix(gateway):
         return ""
 
 
-def deliver_due(db, now, sender, *, limit=3, writeback=None, gateway=None):
+def deliver_due(db, now, sender, *, limit=3, writeback=None, gateway=None, cutoff=0):
     """Send at most limit current reminders; ambiguous sends are never retried."""
     if not 1 <= limit <= 10:
         raise ValueError("invalid reminder batch limit")
     counts = {"eligible": 0, "claimed": 0, "accepted": 0, "unknown": 0, "skipped": 0}
     if writeback is not None:
         counts["writebacks"] = 0
-    due = tasks.sweep(db, now)[:limit]
+    swept = tasks.sweep(db, now)
+    if cutoff:
+        swept = [row for row in swept if row["changed"] > cutoff and row["opens"] > cutoff]
+    due = swept[:limit]
     gw_note = _gateway_suffix(gateway) if due else ""
     for preview in due:
         counts["eligible"] += 1

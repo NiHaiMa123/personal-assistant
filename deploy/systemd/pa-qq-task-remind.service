@@ -4,20 +4,23 @@ Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/var/lib/pa-qq/owner
 ConditionPathExists=/etc/pa-qq/credentials.json
+ConditionPathExists=/var/lib/pa-tasks/tasks.sqlite
 
 [Service]
 Type=oneshot
 User=pa-qq
 Group=pa-qq
-WorkingDirectory=/opt/personal-assistant/cli
-Environment=PYTHONPATH=/opt/personal-assistant/cli
+SupplementaryGroups=pa-task-store
+WorkingDirectory=@RELEASE@
+Environment=PYTHONPATH=@RELEASE@
 LoadCredential=config:/etc/pa-qq/credentials.json
-ExecStart=/opt/personal-assistant/qq-venv/bin/python -B -m deploy.qq_task_remind
+ExecStart=/opt/personal-assistant/qq-venv/bin/python -B -m deploy.qq_task_remind --cutoff 1796224245
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/pa-tasks
+InaccessiblePaths=-/var/lib/pa-brain -/var/lib/pa-qq-memory -/var/lib/pa-qq-chat -/etc/ssh
 PrivateTmp=yes
 NoNewPrivileges=yes
-TimeoutStartSec=45s
+TimeoutStartSec=85s
 UMask=0007
 MemoryMax=128M

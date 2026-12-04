@@ -1,5 +1,5 @@
 [Unit]
-Description=Run due personal assistant owner schedules
+Description=Run due personal assistant owner schedules and dynamic watchers
 Wants=network-online.target
 After=network-online.target pa-owner-agent.service
 ConditionPathExists=/run/pa-owner-agent/agent.sock
@@ -12,13 +12,16 @@ WorkingDirectory=@RELEASE@
 Environment=HOME=/var/lib/pa-brain
 Environment=LANG=C.UTF-8
 Environment=PA_SCHEDULE_DB=/var/lib/pa-qq-chat/schedules.sqlite
+Environment=PA_WATCHER_DB=/var/lib/pa-qq-chat/watchers.sqlite
 Environment=PA_OWNER_AGENT_SOCKET=/run/pa-owner-agent/agent.sock
+Environment=PA_OWNER_TOOLS_SOCKET=/run/pa-qq-chat/chat.sock
+Environment=PA_DELIVERY_LEDGER=/var/lib/pa-qq-delivery/ledger.sqlite
 LoadCredential=config:/etc/pa-qq/credentials.json
 LoadCredential=owner:/var/lib/pa-qq/owner
-ExecStart=/opt/personal-assistant/qq-venv/bin/python -B -m assistant_cli.schedule_runner --db /var/lib/pa-qq-chat/schedules.sqlite --socket /run/pa-owner-agent/agent.sock --limit 2 --qq-notify
+ExecStart=/opt/personal-assistant/qq-venv/bin/python -B -m assistant_cli.schedule_runner --db /var/lib/pa-qq-chat/schedules.sqlite --socket /run/pa-owner-agent/agent.sock --limit 2 --qq-notify --watcher-db /var/lib/pa-qq-chat/watchers.sqlite --chat-socket /run/pa-qq-chat/chat.sock --ledger /var/lib/pa-qq-delivery/ledger.sqlite
 ProtectHome=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/pa-qq-chat
+ReadWritePaths=/var/lib/pa-qq-chat -/var/lib/pa-qq-delivery
 InaccessiblePaths=-/var/lib/pa-qq -/var/lib/pa-qq-memory -/var/lib/pa-owner-agent -/etc/ssh
 PrivateTmp=yes
 NoNewPrivileges=yes

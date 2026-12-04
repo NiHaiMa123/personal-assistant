@@ -44,3 +44,11 @@ QQ / 定时器 / 来源插件 → 事件归一化 → 状态与证据 → 规则
 记忆也按四层理解：精简核心记忆包、受遗忘过滤约束的历史原对话、工作区 `notes/*.md` 持续笔记、以及 SQLite 中唯一权威的事实/版本/遗忘状态。语义提取器只是异步写入候选；校验、幂等键、`forget_version` 冲突压制与降级正则都在程序内完成。
 
 本阶段的一次不可变 git 提交同时承载 owner-agent、QQ chat broker、delivery transport 和 QQ gateway hook。`deploy/deploy-core-release.sh` 是唯一的生产切换路径：它先验证 stage manifest 与全量 unittest，再短暂停止四个核心服务、安装同一提交、移除过渡 drop-in、启动并验证 socket/网关，最后记录可回滚 SHA。08:30 早报与重置提醒的状态库、计时器和投递语义不在切换中重写。
+
+## 第三阶段统一架构演进（Dot 主脑统一 + 受控运维 + 全面去硬编码）
+
+1. **统一主动外发总线与自动上下文回写（`outbound_bus`）**：日程到期、`reminders`、`follow` 变更、`digest` 日报、动态 `watcher` 推送与 `deliver_file` 文件发送全部收敛到 `outbound_bus` + `qq_delivery`，投递后自动通过 `qq_chat` `outbound-feedback` → `agent_runtime.record_outbound` 记入 `session_note` 与 `turns.sqlite`（按 `forget_version` 严格过滤）；发送前检查并按需尝试单次拉起 `pa-qq` 接收网关。
+2. **受控本地运维代理（`pa-ops-broker`）**：独立 root 权限守护进程在 `/run/pa-ops-broker/ops.sock` 上以 `SO_PEERCRED` 校验仅接受 root 与 `pa-brain` 请求，提供只读宿主机内存/Swap/磁盘/负载/服务健康快照（`host`）、`/var/lib/pa-ops/jobs.json` 后台任务与监控策略管理（`jobs`）、以及 `/var/lib/pa-ops/policy.json` 动态策略（`policy`，含早报时间、分类 `mute_until`、动态 `fast_ack_wait`、`compaction_ratio`、心跳/记忆预算、`swap_fault_mib` 与 `qq_grace_seconds`）；解除 QQ 对本人画像版本写/忘和后台控制的不合理硬封锁（保留 `/stop` 急停兼容）。
+3. **动态运行期与按需上下文**：`agent_runtime` 按 `policy.json` 动态调整 `fast_ack_wait`、以模型/工具活跃事件续期的两级心跳超时 `wait_chain`、基于估算 token 占比的主动会话压缩 `compact_session`（生成严格尊重 `forget_version` 排除项的 `notes/session-handoff.md` 并刷新原生会话），以及预算制 `session_note` 与轻量化工作区顶层目录索引；`memory` 支持 `offset` 与 `since/until` 游标分页。
+4. **通用动态监控引擎（`watchers`）**：以 SQLite 存储支持 `github_release`、`webpage_diff`（严格 HTTPS 与私网/回环/元数据 SSRF 拦截）与 `json_feed`；通过 `watch` 工具由本人自然语言按需增删改查/暂停/静音，首次静默建基线，发现变化后经 `pa-owner-schedule` 与 `outbound_bus` 推送并回写上下文。
+5. **全服务单提交收敛**：`deploy/deploy-core-release.sh` 将 `pa-ops-broker`、`pa-owner-agent`、`pa-qq-chat`、`pa-qq-delivery`、`pa-qq` hook 以及 `pa-owner-schedule`、`pa-qq-task-remind`、`pa-qq-follow-send` 收敛至同一不可变 release 提交 `/opt/pa-core-releases/<sha>`。

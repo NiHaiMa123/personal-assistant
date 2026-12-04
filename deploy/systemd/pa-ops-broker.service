@@ -4,7 +4,7 @@ After=network.target
 
 [Service]
 User=root
-Group=pa-brain
+Group=pa-qq
 WorkingDirectory=@RELEASE@
 RuntimeDirectory=pa-ops-broker
 RuntimeDirectoryMode=0750

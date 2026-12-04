@@ -1,7 +1,7 @@
 # Managed by personal-assistant QQ chat
 [Unit]
 Description=Personal assistant owner QQ conversation model
-After=network-online.target
+After=network-online.target pa-ops-broker.service
 
 [Service]
 User=pa-brain
@@ -18,9 +18,11 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 InaccessiblePaths=-/var/lib/pa-qq
-ReadWritePaths=/var/lib/pa-tasks /var/lib/pa-qq-memory -/run/pa-project-goal
+ReadWritePaths=/var/lib/pa-tasks /var/lib/pa-qq-memory -/run/pa-ops-broker -/run/pa-project-goal
 Environment=PA_TASK_DB=/var/lib/pa-tasks/tasks.sqlite
 Environment=PA_FOLLOW_STATE=/var/lib/pa-qq-chat/follows.sqlite
+Environment=PA_WATCHER_DB=/var/lib/pa-qq-chat/watchers.sqlite
+Environment=PA_OPS_BROKER_SOCKET=/run/pa-ops-broker/ops.sock
 NoNewPrivileges=yes
 UMask=0007
 Restart=on-failure

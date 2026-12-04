@@ -437,7 +437,7 @@ class NativeSession:
                 if self.broken:
                     return False
                 generation = self.generation
-                last_active = self.last_activity
+                last_active = getattr(self, "last_activity", time.monotonic())
             if entry.get("cancelled"):
                 since = entry.get("cancel_at", time.monotonic())
                 if time.monotonic() - since > 4:

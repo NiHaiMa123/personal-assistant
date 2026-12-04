@@ -1,4 +1,5 @@
 """Send due owner task reminders through the already bound QQ owner channel."""
+import argparse
 import asyncio
 from contextlib import closing
 import json
@@ -18,7 +19,10 @@ STATE = Path("/var/lib/pa-qq")
 TASK_DB = Path("/var/lib/pa-tasks/tasks.sqlite")
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cutoff", type=int, default=0)
+    args = parser.parse_args(argv)
     owner = (STATE / "owner").read_text().strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{12,128}", owner):
         raise ValueError("invalid owner")
@@ -41,7 +45,8 @@ def main():
         tasks.init(db)
         counts = deliver_due(db, int(time.time()),
                              lambda body, task: asyncio.run(send(body, owner, cfg)),
-                             writeback=_writeback, gateway=outbound_bus.SystemdGateway())
+                             writeback=_writeback, gateway=outbound_bus.SystemdGateway(),
+                             cutoff=args.cutoff)
     shared_mode(TASK_DB)
     # Counts deliberately exclude titles, owner IDs, receipts and provider details.
     print("QQ task reminders " + json.dumps(counts, separators=(",", ":")), flush=True)

@@ -79,6 +79,10 @@ class CoreReleaseScriptShapeTests(unittest.TestCase):
             "pa-owner-agent.service",
             "pa-qq-chat.service",
             "pa-qq-delivery.service",
+            "pa-ops-broker.service",
+            "pa-owner-schedule.service",
+            "pa-qq-task-remind.service",
+            "pa-qq-follow-send.service",
             "prepare_qq_entry.py",
             "QQ gateway connected",
         ):

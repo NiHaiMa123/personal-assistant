@@ -87,9 +87,13 @@ dropins=(
     /etc/systemd/system/pa-qq-chat.service.d/99-memory-release.conf
 )
 units=(
+    /etc/systemd/system/pa-ops-broker.service
     /etc/systemd/system/pa-owner-agent.service
     /etc/systemd/system/pa-qq-chat.service
     /etc/systemd/system/pa-qq-delivery.service
+    /etc/systemd/system/pa-owner-schedule.service
+    /etc/systemd/system/pa-qq-task-remind.service
+    /etc/systemd/system/pa-qq-follow-send.service
 )
 
 backup_key() {
@@ -116,7 +120,7 @@ backup_host() {
         sudo -n cp -a /opt/personal-assistant/qq-bot.py "$tmp/host-backup/qq-bot.py"
     fi
     {
-        for unit in pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service; do
+        for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service; do
             printf '\n[%s]\n' "$unit"
             systemctl show "$unit" -p WorkingDirectory -p DropInPaths -p ActiveState -p SubState 2>/dev/null || true
         done
@@ -146,7 +150,7 @@ restore_host() {
     fi
     sudo -n systemctl daemon-reload 2>/dev/null || true
     sudo -n systemctl reset-failed pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service 2>/dev/null || true
-    sudo -n systemctl restart pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service 2>/dev/null || true
+    sudo -n systemctl restart pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service 2>/dev/null || true
     sudo -n systemctl restart pa-qq.service 2>/dev/null || true
 }
 
@@ -178,9 +182,13 @@ for required in \
     assistant_cli/qq_delivery.py \
     assistant_cli/qq_memory.py \
     deploy/prepare_qq_entry.py \
+    deploy/systemd/pa-ops-broker.service \
     deploy/systemd/pa-owner-agent.service \
     deploy/systemd/pa-qq-chat.service \
     deploy/systemd/pa-qq-delivery.service \
+    deploy/systemd/pa-owner-schedule.service \
+    deploy/systemd/pa-qq-task-remind.service \
+    deploy/systemd/pa-qq-follow-send.service \
     agent/assistant.md \
     agent/brain.toml; do
     test -f "$tmp/source/$required"
@@ -216,8 +224,22 @@ sed -e "s|@RELEASE@|$release|g" \
     "$tmp/source/deploy/systemd/pa-qq-chat.service" > "$tmp/rendered/pa-qq-chat.service"
 sed -e "s|@RELEASE@|$release|g" \
     "$tmp/source/deploy/systemd/pa-qq-delivery.service" > "$tmp/rendered/pa-qq-delivery.service"
-sudo -n systemd-analyze verify "$tmp/rendered/pa-owner-agent.service" \
-    "$tmp/rendered/pa-qq-chat.service" "$tmp/rendered/pa-qq-delivery.service"
+sed -e "s|@RELEASE@|$release|g" \
+    "$tmp/source/deploy/systemd/pa-ops-broker.service" > "$tmp/rendered/pa-ops-broker.service"
+sed -e "s|@RELEASE@|$release|g" \
+    "$tmp/source/deploy/systemd/pa-owner-schedule.service" > "$tmp/rendered/pa-owner-schedule.service"
+sed -e "s|@RELEASE@|$release|g" \
+    "$tmp/source/deploy/systemd/pa-qq-task-remind.service" > "$tmp/rendered/pa-qq-task-remind.service"
+sed -e "s|@RELEASE@|$release|g" \
+    "$tmp/source/deploy/systemd/pa-qq-follow-send.service" > "$tmp/rendered/pa-qq-follow-send.service"
+sudo -n systemd-analyze verify \
+    "$tmp/rendered/pa-ops-broker.service" \
+    "$tmp/rendered/pa-owner-agent.service" \
+    "$tmp/rendered/pa-qq-chat.service" \
+    "$tmp/rendered/pa-qq-delivery.service" \
+    "$tmp/rendered/pa-owner-schedule.service" \
+    "$tmp/rendered/pa-qq-task-remind.service" \
+    "$tmp/rendered/pa-qq-follow-send.service"
 python3 "$tmp/source/deploy/prepare_qq_entry.py" "$entry" "$release" "$tmp/entry.py" \
     --chat --images --profile --fast-ack
 
@@ -255,9 +277,13 @@ if [ "$dry_run" = 1 ]; then
 deploy-core-release: dry run validation passed for $target
 would install immutable source at $release
 would update units:
-  pa-owner-agent.service  WorkingDirectory=$release
-  pa-qq-chat.service      WorkingDirectory=$release
-  pa-qq-delivery.service  WorkingDirectory=$release
+  pa-ops-broker.service      WorkingDirectory=$release
+  pa-owner-agent.service     WorkingDirectory=$release
+  pa-qq-chat.service         WorkingDirectory=$release
+  pa-qq-delivery.service     WorkingDirectory=$release
+  pa-owner-schedule.service  WorkingDirectory=$release
+  pa-qq-task-remind.service  WorkingDirectory=$release
+  pa-qq-follow-send.service  WorkingDirectory=$release
 would rewrite the owner hook in /opt/personal-assistant/qq-bot.py for two-stage fast-ack delivery
 would remove temporary drop-ins:
 $(printf '  %s\n' "${dropins[@]}")
@@ -273,7 +299,7 @@ rollback_needed=1
 
 say "stopping core services briefly for an atomic cutover"
 sudo -n systemctl stop pa-qq.service
-sudo -n systemctl stop pa-qq-chat.service pa-qq-delivery.service pa-owner-agent.service
+sudo -n systemctl stop pa-qq-chat.service pa-qq-delivery.service pa-owner-agent.service pa-ops-broker.service 2>/dev/null || true
 
 say "installing immutable source release"
 if sudo -n test -d "$release"; then
@@ -294,6 +320,10 @@ say "installing unified unit files"
 sudo -n install -m 0644 "$tmp/rendered/pa-owner-agent.service" /etc/systemd/system/pa-owner-agent.service
 sudo -n install -m 0644 "$tmp/rendered/pa-qq-chat.service" /etc/systemd/system/pa-qq-chat.service
 sudo -n install -m 0644 "$tmp/rendered/pa-qq-delivery.service" /etc/systemd/system/pa-qq-delivery.service
+sudo -n install -m 0644 "$tmp/rendered/pa-ops-broker.service" /etc/systemd/system/pa-ops-broker.service
+sudo -n install -m 0644 "$tmp/rendered/pa-owner-schedule.service" /etc/systemd/system/pa-owner-schedule.service
+sudo -n install -m 0644 "$tmp/rendered/pa-qq-task-remind.service" /etc/systemd/system/pa-qq-task-remind.service
+sudo -n install -m 0644 "$tmp/rendered/pa-qq-follow-send.service" /etc/systemd/system/pa-qq-follow-send.service
 
 say "removing superseded single-file release drop-ins"
 for dropin in "${dropins[@]}"; do
@@ -320,7 +350,20 @@ sudo -n systemctl reset-failed pa-history-fixture-b5a8cbfbc3b7.service >/dev/nul
 
 sudo -n systemctl daemon-reload
 sudo -n systemctl reset-failed pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service >/dev/null 2>&1 || true
-sudo -n systemctl enable pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service >/dev/null
+sudo -n systemctl reset-failed pa-ops-broker.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service >/dev/null 2>&1 || true
+sudo -n systemctl enable pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service >/dev/null
+
+say "starting ops broker"
+sudo -n systemctl start pa-ops-broker.service
+broker_ready=0
+for _ in $(seq 1 15); do
+    if sudo -n -u pa-brain test -S /run/pa-ops-broker/ops.sock; then
+        broker_ready=1
+        break
+    fi
+    sleep 1
+done
+[ "$broker_ready" = 1 ]
 
 say "starting owner agent"
 sudo -n systemctl start pa-owner-agent.service
@@ -338,7 +381,8 @@ say "starting QQ chat broker"
 sudo -n systemctl start pa-qq-chat.service
 chat_ready=0
 for _ in $(seq 1 30); do
-    if sudo -n -u pa-qq test -S /run/pa-qq-chat/chat.sock; then
+    if sudo -n -u pa-qq test -S /run/pa-qq-chat/chat.sock
+sudo -n -u pa-brain test -S /run/pa-ops-broker/ops.sock; then
         chat_ready=1
         break
     fi
@@ -368,10 +412,10 @@ done
 [ "$connected" = 1 ]
 
 say "verifying unified production shape"
-for unit in pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service; do
+for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service; do
     systemctl is-active --quiet "$unit"
 done
-for unit in pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service; do
+for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service; do
     actual=$(systemctl show "$unit" -p WorkingDirectory --value)
     [ "$actual" = "$release" ]
 done
