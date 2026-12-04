@@ -198,6 +198,9 @@ class NativeSession:
         self.steps_sink = None
         self.last_activity = time.monotonic()
         self.last_error = None
+        self.last_stop = None
+        self.last_prompt_error = None
+        self.completed_generation = 0
 
     def data_home(self):
         return self.runtime.state / "provider" / self.qq_session / self.role
@@ -383,6 +386,8 @@ class NativeSession:
             self.in_flight += 1
             self.buffer = ""
             self.last_error = None
+            self.last_stop = None
+            self.last_prompt_error = None
             self.last_activity = time.monotonic()
         try:
             _, pending = self.client.request("session/prompt", {
@@ -409,14 +414,25 @@ class NativeSession:
             error = f"[code={exc.code}] {exc}" if exc.code is not None else str(exc)
         except Exception as exc:
             error = type(exc).__name__
+        try:
+            with self.lock:
+                if generation == self.generation:
+                    self.completed_generation = generation
+                    self.last_stop = stop
+                    self.last_prompt_error = error
+                sink_finish = getattr(self, "on_prompt_finish", None)
+            if callable(sink_finish):
+                sink_finish(generation, stop, error)
+        finally:
+            with self.lock:
+                self.in_flight -= 1
+                if error and "acp_connection_closed" in error:
+                    self.broken = True
+                self.cond.notify_all()
+
+    def terminal_state(self):
         with self.lock:
-            self.in_flight -= 1
-            if error and "acp_connection_closed" in error:
-                self.broken = True
-            self.cond.notify_all()
-        sink_finish = getattr(self, "on_prompt_finish", None)
-        if callable(sink_finish):
-            sink_finish(generation, stop, error)
+            return self.generation, self.last_stop, self.last_prompt_error, self.last_error
 
     def steer(self, text):
         """Inject a supplement into the active turn; the provider re-plans with it."""
@@ -835,11 +851,13 @@ class Runtime:
                 pass
 
         native.steps_sink = step_sink
-        finish_state = {"stop": None, "error": None}
+        finish_state = {"generation": 0, "stop": None, "error": None}
 
         def on_finish(generation, stop, error):
-            finish_state["stop"] = stop
-            finish_state["error"] = error
+            if generation >= finish_state["generation"]:
+                finish_state["generation"] = generation
+                finish_state["stop"] = stop
+                finish_state["error"] = error
 
         native.on_prompt_finish = on_finish
         try:
@@ -853,7 +871,9 @@ class Runtime:
             text = native.text()
             prompt_text = " ".join(b.get("text", "") for b in blocks if isinstance(b, dict))
             self.mark_est_tokens(session, "exec", estimate_tokens(prompt_text) + estimate_tokens(text))
-            stop = finish_state["stop"]
+            _, term_stop, term_error, notif_error = native.terminal_state()
+            stop = finish_state["stop"] if finish_state["stop"] is not None else term_stop
+            err = finish_state["error"] or term_error or notif_error
             if entry.get("cancelled"):
                 with closing(self.ledger()) as ledger:
                     session_ledger.close_task(ledger, task_id, "stopped", int(time.time()))
@@ -861,10 +881,9 @@ class Runtime:
             if not drained:
                 with closing(self.ledger()) as ledger:
                     session_ledger.close_task(ledger, task_id, "stopped", int(time.time()))
-                if finish_state["error"]:
+                if err:
                     return "这轮和主脑的连接中断了；已有的改动和结果需要先核对，再说继续。"
                 return "这轮执行已超时。文件可能已有改动，接着做之前应先核对。"
-            err = finish_state["error"] or native.last_error
             if err:
                 print("agent prompt error:", redact(err, 220), flush=True)
             with closing(self.ledger()) as ledger:

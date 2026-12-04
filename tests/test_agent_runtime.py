@@ -185,6 +185,127 @@ class NativeContinuityTests(unittest.TestCase):
         reply = runtime.submit(self.session, "EMPTY_REPLY", "{}")
         self.assertEqual(reply, "这轮没有返回可确认的结果。")
 
+    def test_wait_chain_does_not_drain_before_jsonrpc_terminal_error_is_visible(self):
+        runtime = self.runtime()
+        entered_finish = threading.Event()
+        release_finish = threading.Event()
+        in_flight_at_finish = []
+
+        class BarrierNativeSession(agent_runtime.NativeSession):
+            def __init__(self, rt, qq_session, role):
+                super().__init__(rt, qq_session, role)
+                self._real_finish = None
+
+            @property
+            def on_prompt_finish(self):
+                return self._real_finish
+
+            @on_prompt_finish.setter
+            def on_prompt_finish(self, fn):
+                if fn is None:
+                    self._real_finish = None
+                    return
+
+                def wrapped(generation, stop, error):
+                    in_flight_at_finish.append(self.in_flight)
+                    entered_finish.set()
+                    if not release_finish.wait(timeout=5):
+                        raise AssertionError("release_finish barrier timed out")
+                    return fn(generation, stop, error)
+
+                self._real_finish = wrapped
+
+        native = BarrierNativeSession(runtime, self.session, "exec")
+        runtime.sessions[(self.session, "exec")] = native
+
+        box = {}
+
+        def go():
+            box["reply"] = runtime.submit(
+                self.session, "ACP_ERROR_RATE_LIMIT 请用北京时间回答", "{}", message_id="race-q3"
+            )
+
+        thread = threading.Thread(target=go)
+        thread.start()
+        try:
+            self.assertTrue(entered_finish.wait(timeout=5), "on_prompt_finish was never reached")
+            # Deterministically probe wait_chain while on_prompt_finish is parked at the barrier.
+            with native.lock:
+                native.cond.notify_all()
+            self.assertEqual(in_flight_at_finish, [1], "in_flight dropped to 0 before on_prompt_finish published result")
+            self.assertTrue(thread.is_alive(), "execute_turn drained before on_prompt_finish completed")
+        finally:
+            release_finish.set()
+            thread.join(timeout=10)
+
+        reply = box.get("reply")
+        if isinstance(reply, dict):
+            reply = wait_turn(runtime, self.session, reply["pending_turn"])
+        self.assertIsInstance(reply, str)
+        self.assertIn("限流", reply)
+        self.assertNotIn("这轮没有返回可确认的结果", reply)
+
+        with runtime.ledger() as ledger:
+            tasks = ledger.execute("SELECT state FROM task WHERE session=?", (self.session,)).fetchall()
+        self.assertEqual([t["state"] for t in tasks], ["stopped"])
+        with sqlite3.connect(self.root / "agent-state" / "turns.sqlite") as db:
+            rows = db.execute("SELECT state,answer FROM turn WHERE message_id='race-q3'").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "done")
+        self.assertEqual(rows[0][1], reply)
+
+    def test_terminal_states_cancelled_empty_end_turn_and_stale_generation_are_isolated(self):
+        runtime = self.runtime()
+        cancelled = runtime.submit(self.session, "CANCELLED_PROMPT", "{}", message_id="term-cancel")
+        self.assertIn("中断", cancelled)
+        empty_ok = runtime.submit(self.session, "EMPTY_REPLY", "{}", message_id="term-empty")
+        self.assertEqual(empty_ok, "这轮没有返回可确认的结果。")
+        with runtime.ledger() as ledger:
+            states = [r["state"] for r in ledger.execute("SELECT state FROM task ORDER BY id").fetchall()]
+        self.assertEqual(states, ["stopped", "done"])
+
+        # Out-of-order generation completion: stale gen1 cancelled must never overwrite gen2 end_turn.
+        native = agent_runtime.NativeSession(runtime, self.session, "side")
+        gen1_ready = threading.Event()
+        gen1_release = threading.Event()
+
+        class FakePending:
+            def __init__(self, tag):
+                self.tag = tag
+
+        class FakeClient:
+            def wait(self, pending, timeout=None):
+                if pending.tag == "gen1":
+                    gen1_ready.set()
+                    assert gen1_release.wait(timeout=5)
+                    return {"stopReason": "cancelled"}
+                return {"stopReason": "end_turn"}
+
+        native.client = FakeClient()
+        events = []
+        native.on_prompt_finish = lambda gen, stop, err: events.append((gen, stop, err))
+        with native.lock:
+            native.generation = 1
+            native.in_flight = 1
+        t1 = threading.Thread(target=native._wait_prompt, args=(1, FakePending("gen1")))
+        t1.start()
+        self.assertTrue(gen1_ready.wait(timeout=5))
+
+        with native.lock:
+            native.generation = 2
+            native.in_flight += 1
+        t2 = threading.Thread(target=native._wait_prompt, args=(2, FakePending("gen2")))
+        t2.start()
+        t2.join(timeout=5)
+        gen1_release.set()
+        t1.join(timeout=5)
+
+        entry = {"cancelled": False, "paused": False, "pause_extension": 0}
+        self.assertTrue(native.wait_chain(entry, time.monotonic() + 2))
+        gen, term_stop, term_err, _ = native.terminal_state()
+        self.assertEqual((gen, term_stop, term_err), (2, "end_turn", None))
+        self.assertEqual(sorted(events), [(1, "cancelled", None), (2, "end_turn", None)])
+
 
 if __name__ == "__main__":
     unittest.main()

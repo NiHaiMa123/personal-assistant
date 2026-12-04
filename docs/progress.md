@@ -280,3 +280,5 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
   1. `dev_session.AcpClient.wait()` 保留 JSON-RPC `error.data` 脱敏详情，`agent_runtime` 记录并透出限流/额度或调用异常（不再吞掉错误并误报「这轮没有返回可确认的结果。」）；
   2. `owner_mcp_server.FramedStdio` 按请求帧格式回写（NDJSON 对应换行 JSON、`Content-Length` 对应带头帧），修复 Devin CLI 启动 stdio MCP Server `pa-owner` 120 秒握手超时；
   3. `deploy/deploy-core-release.sh` 纳入 `pa-qq-history-review.service`（替换 `94f10d99` 旧目录，确保现网启用 `include_manual=False` 人工字幕隔离），并新增 `--no-gateway` 以支持不触碰 `pa-qq` 网关与数据库的最小可回滚发布。
+
+- **完成态时序竞态修复（2026-12-04 21:07:38 CST）**：修复 `agent_runtime.NativeSession._wait_prompt()` 先扣减 `in_flight` 并唤醒 `wait_chain`、后调用 `on_prompt_finish` 导致的竞态：改为先在锁内按活跃 `generation` 发布 `completed_generation`/`last_stop`/`last_prompt_error` 并完成 `on_prompt_finish` 回调，最后在 `finally` 中扣减 `in_flight` 并 `notify_all()`；在 `execute_turn()` 中联合 `terminal_state()` 与代际单调守卫读取终态，确保 JSON-RPC 终态错误（含限流）不再漏读为「这轮没有返回可确认的结果」，并保证取消、真正空 `end_turn` 与乱序旧代际相互隔离。仅合入 `main` 并完成全量隔离回归，未改动/部署线上服务与数据库。

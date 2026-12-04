@@ -153,6 +153,8 @@ def run_prompt(prompt_id, params):
                     "message": "Protocol or application error"}})
             elif "EMPTY_REPLY" in text.split("本人当前消息：\n", 1)[-1]:
                 send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}})
+            elif "CANCELLED_PROMPT" in text.split("本人当前消息：\n", 1)[-1]:
+                send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "cancelled"}})
             elif re.search(r"JSON:", text):
                 answer(session_id, prompt_id, text.split("JSON:", 1)[1].strip())
             else:
