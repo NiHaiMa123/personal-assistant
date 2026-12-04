@@ -10,6 +10,7 @@ agent/skills/file-delivery-and-workspace/SKILL.md
 agent/skills/project-goal-and-ops/SKILL.md
 assistant_cli/agent_runtime.py
 assistant_cli/owner_tools.py
+assistant_cli/owner_mcp_server.py
 assistant_cli/ops_tool.py
 assistant_cli/owner_context.py
 deploy/enable-owner-agent.sh
@@ -44,6 +45,7 @@ assistant_cli/location_share.py
 assistant_cli/location_tool.py
 assistant_cli/media_captions.py
 assistant_cli/memory_ops.py
+assistant_cli/memory_extractor.py
 assistant_cli/memory_tool.py
 assistant_cli/phone_location.py
 assistant_cli/location_pairing.py
@@ -205,7 +207,9 @@ tests/test_turn_preview.py
 tests/test_unified_ingress.py
 tests/test_ops_tool.py
 tests/test_owner_context.py
+tests/test_owner_mcp.py
 tests/test_memory_ops.py
+tests/test_memory_upgrade.py
 tests/test_follow_tool.py
 tests/test_follow_delivery.py
 assistant_cli/history_review_timer.py

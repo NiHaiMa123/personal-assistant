@@ -65,3 +65,31 @@ def profile_packet(path, scope, now=None, limit=8, max_bytes=1800):
         return {"available": False, "entries": []}
     finally:
         db.close()
+
+def core_memory_packet(path, scope, now=None, max_bytes=2200):
+    """Compact active owner memory for priming; never includes forgotten rows."""
+    now = int(time.time()) if now is None else int(now)
+    db = _connect_readonly(path)
+    if db is None:
+        return {"available": False, "entries": [], "bytes": 0}
+    try:
+        from .memory_ops import core_memory_rows
+        entries = []
+        for row in core_memory_rows(db, scope=scope, now=now, limit=24):
+            item = {"kind": row["kind"], "key": row["key"], "value": row["value"],
+                    "role": row["record_role"] or "baseline"}
+            if row["valid_from"] is not None: item["valid_from"] = row["valid_from"]
+            if row["valid_to"] is not None: item["valid_to"] = row["valid_to"]
+            entries.append(item)
+            packet = {"available": True, "entries": entries}
+            size = len(json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode())
+            if size > max_bytes:
+                entries.pop()
+                break
+        packet = {"available": True, "entries": entries}
+        packet["bytes"] = len(json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode())
+        return packet
+    except sqlite3.Error:
+        return {"available": False, "entries": [], "bytes": 0}
+    finally:
+        db.close()

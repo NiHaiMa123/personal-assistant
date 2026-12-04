@@ -26,3 +26,7 @@ description: 读写、查询、遗忘本人记忆以及查询已确认画像
 ## 画像
 - 本轮 context 的 `profile` 是本人已确认画像；也可用 `python3 -m assistant_cli.owner_tools profile` 做窄查询。
 - 不要修改画像，除非本人明确要求并且工具支持该操作。画像属于私密资料，只在回答确有需要时使用，不主动展示。
+
+## 历史原对话与工作笔记
+- 需要找回“上周/之前我们怎么说的”原话时，用 `python3 -m assistant_cli.owner_tools history`，输入窄 JSON，例如 `{"query":"写作 讨论","limit":5}`；可选 `since`/`until` 为 Unix 秒。结果只是本人会话内的历史片段，遗忘过滤已由服务端执行。
+- 跨天持续事项、调研结论和长期工作约定应沉淀到当前工作区 `notes/*.md`：短标题、日期、结论、依据和下一步。SQLite 记忆仍是事实与版本的唯一写入口；笔记用于可读的持续工作上下文，不替代 memory 写入。

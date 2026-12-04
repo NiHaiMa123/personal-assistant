@@ -20,6 +20,7 @@ import threading
 import time
 
 from .dev_session import AcpError, PendingCall, redact
+from .owner_mcp_server import process_config
 
 DEFAULT_ARGS = {
     "claude": ["-p", "--output-format", "stream-json", "--verbose"],
@@ -94,6 +95,30 @@ def flatten_blocks(blocks, workspace):
     return "\n\n".join(part for part in parts if part)
 
 
+def write_print_mode_mcp_config(provider, data_home, session):
+    """Write provider-native MCP client configuration and return CLI/env additions."""
+    session = session or os.environ.get("PA_OWNER_SESSION", "")
+    root = Path(__file__).resolve().parents[1]
+    config = process_config(session, root)
+    if provider == "claude":
+        path = Path(data_home) / "pa-owner-mcp.json"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mcpServers": {"pa-owner": config}}, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.chmod(0o600)
+        return {"args": ["--mcp-config", str(path)], "env": {}}
+    if provider == "codex":
+        home = Path(data_home) / "codex"
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        env_lines = "".join(f"{key} = {json.dumps(value)}\n" for key, value in config["env"].items())
+        text = ("[mcp_servers.pa-owner]\ncommand = " + json.dumps(config["command"]) +
+                "\nargs = " + json.dumps(config["args"]) + "\n\n[mcp_servers.pa-owner.env]\n" + env_lines)
+        path = home / "config.toml"
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o600)
+        return {"args": [], "env": {"CODEX_HOME": str(home)}}
+    return {"args": [], "env": {}}
+
+
 class PrintProviderClient:
     def __init__(self, provider, binary, workspace, data_home, on_notification, on_request, on_close,
                  extra_env=None, args=None, timeout=930):
@@ -124,6 +149,11 @@ class PrintProviderClient:
             raise AcpError("provider_binary_missing")
         self.binary = str(binary)
         self.data_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        owner_session = self.extra_env.get("PA_OWNER_SESSION", "")
+        mcp = write_print_mode_mcp_config(self.provider, self.data_home, owner_session)
+        if mcp["args"] and "--mcp-config" not in self.args:
+            self.args.extend(mcp["args"])
+        self.extra_env.update(mcp["env"])
 
     def _environment(self):
         env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR")

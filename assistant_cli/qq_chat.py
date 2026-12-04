@@ -16,7 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context, memory_tool, schedule_tool
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context, memory_tool, memory_extractor, schedule_tool
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -137,6 +137,29 @@ class Conversation:
         self.delivery_db = os.environ.get("PA_DELIVERY_DB", "/var/lib/pa-qq-delivery/ledger.sqlite")
         self.local_views = {}
         self.view_lock = threading.Lock()
+        self.memory_worker = None
+        self.memory_worker_lock = threading.Lock()
+        self.memory_extractor = memory_extractor.configured_extractor()
+
+    def queue_memory_extraction(self):
+        """Drain memory_event rows outside the request path; claims survive a crash."""
+        if not self.memory_db:
+            return
+        with self.memory_worker_lock:
+            if self.memory_worker is not None and self.memory_worker.is_alive():
+                return
+            self.memory_worker = threading.Thread(target=self._memory_extraction_loop,
+                                                  name="pa-memory-organizer", daemon=True)
+            self.memory_worker.start()
+
+    def _memory_extraction_loop(self):
+        for _ in range(20):
+            try:
+                result = memory_tool.extract_path(self.memory_db, self.owner_scope, extractor=self.memory_extractor)
+            except (OSError, sqlite3.Error, ValueError):
+                return
+            if not isinstance(result, dict) or result.get("status") == "idle":
+                return
 
     def local_view(self, session, command):
         token = uuid4().hex
@@ -202,6 +225,19 @@ class Conversation:
         if name == "location":
             path = os.environ.get("PA_LOCATION_DB")
             return location_tool.reply(path) if path else "手机位置还未接入。"
+        if name == "history":
+            if not self.agent_socket:
+                return "历史对话检索暂时没有接通常驻助手。"
+            try:
+                data = json.loads(text or "{}")
+                if not isinstance(data, dict) or set(data) - {"query", "since", "until", "limit"}:
+                    raise ValueError("history accepts only query/since/until/limit")
+                payload = dict(data)
+                payload["exclusions"] = memory_tool.history_exclusions_path(self.memory_db, self.owner_scope)
+                result = exchange(self.agent_socket, {"session": session, "history": payload}, timeout=10)
+                return json.dumps(result, ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                return "历史对话检索未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "memory":
             try:
                 result = memory_tool.execute_path(self.memory_db, session, self.owner_scope, text)
@@ -342,16 +378,14 @@ class Conversation:
                 try:
                     memory_tool.record_event_path(self.memory_db, scope=self.owner_scope, message_id=message_id,
                                                   session=session, content=text, attachments=[], now=int(time.time()))
+                    self.queue_memory_extraction()
                 except (OSError, sqlite3.Error, ValueError):
                     context["memory_event"] = "unrecorded"
             packet = {"session": session, "text": text, "context": context, "message_id": message_id}
             if images:
                 packet["images"] = images
             answer = exchange(self.agent_socket, packet, timeout=105) if images else exchange(self.agent_socket, packet)
-            try:
-                memory_tool.extract_path(self.memory_db, self.owner_scope)
-            except (OSError, sqlite3.Error, ValueError):
-                pass
+            self.queue_memory_extraction()
             return self.render_local(session, answer)
         if images:
             return "当前主脑尚未接通图片入口。"

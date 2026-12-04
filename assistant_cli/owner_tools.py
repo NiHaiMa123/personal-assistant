@@ -21,11 +21,11 @@ def exchange(endpoint, data, timeout=55):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tool", choices=("progress", "project-control", "ops", "follow", "orders", "lookup", "brief", "knowledge", "location", "reset", "reminders", "schedule", "profile", "memory", "project-message"))
+    parser.add_argument("tool", choices=("progress", "project-control", "ops", "follow", "orders", "lookup", "brief", "knowledge", "location", "reset", "reminders", "schedule", "profile", "memory", "history", "project-message"))
     parser.add_argument("text", nargs="?", help="question or explicit instructions; may also be piped via stdin")
     args = parser.parse_args()
     text = args.text
-    if text is None and args.tool in ("lookup", "knowledge", "reset", "follow", "reminders", "schedule", "profile", "memory", "project-message"):
+    if text is None and args.tool in ("lookup", "knowledge", "reset", "follow", "reminders", "schedule", "profile", "memory", "history", "project-message"):
         text = sys.stdin.buffer.read(6001).decode()
     endpoint = os.environ.get("PA_OWNER_TOOLS_SOCKET", "/run/pa-qq-chat/chat.sock")
     print(exchange(endpoint, {"tool": args.tool, "session": os.environ["PA_OWNER_SESSION"],

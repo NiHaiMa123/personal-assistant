@@ -27,12 +27,14 @@ from uuid import uuid4
 from . import qq_images, qq_public_subtitles, session_ledger, task_process
 from .dev_session import AcpClient, AcpError, redact
 from .provider_print import PrintProviderClient
+from .owner_mcp_server import acp_server_config
 
 ROOT = Path(__file__).resolve().parents[1]
 SOCKET = "/run/pa-owner-agent/agent.sock"
 INITIAL_WAIT = 37
 FAST_ACK_WAIT = 6.0
 TURN_LIMIT = 900
+TURN_ARCHIVE_LIMIT = 500
 MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
 CLASSIFY_KINDS = {"supplement", "question", "new_task", "unclear"}
 SKILL_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -262,7 +264,7 @@ class NativeSession:
                                self._client_closed, model=options.get("model") or "swe-2-high",
                                new_session_group=True, extra_env=extra)
             client.start()
-            params = {"cwd": str(workspace), "mcpServers": []}
+            params = {"cwd": str(workspace), "mcpServers": [acp_server_config(self.qq_session, ROOT)]}
             native_id = None
             primed = False
             if row and row["native_id"] and not row["invalidated"]:
@@ -456,12 +458,36 @@ class Runtime:
                 turn_id INTEGER NOT NULL REFERENCES turn(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL, suffix TEXT NOT NULL, body BLOB NOT NULL,
                 PRIMARY KEY(turn_id,position))""")
+            try:
+                db.executescript("""
+                CREATE VIRTUAL TABLE IF NOT EXISTS turn_fts USING fts5(
+                  message,answer,content='turn',content_rowid='id',tokenize='trigram');
+                CREATE TRIGGER IF NOT EXISTS turn_fts_insert AFTER INSERT ON turn BEGIN
+                  INSERT INTO turn_fts(rowid,message,answer) VALUES(new.id,new.message,coalesce(new.answer,''));
+                END;
+                CREATE TRIGGER IF NOT EXISTS turn_fts_delete AFTER DELETE ON turn BEGIN
+                  INSERT INTO turn_fts(turn_fts,rowid,message,answer)
+                    VALUES('delete',old.id,old.message,coalesce(old.answer,''));
+                END;
+                CREATE TRIGGER IF NOT EXISTS turn_fts_update AFTER UPDATE ON turn BEGIN
+                  INSERT INTO turn_fts(turn_fts,rowid,message,answer)
+                    VALUES('delete',old.id,old.message,coalesce(old.answer,''));
+                  INSERT INTO turn_fts(rowid,message,answer) VALUES(new.id,new.message,coalesce(new.answer,''));
+                END;
+                """)
+                db.execute("INSERT INTO turn_fts(turn_fts) VALUES('rebuild')")
+            except sqlite3.OperationalError as exc:
+                if "no such module" not in str(exc) and "no such tokenizer" not in str(exc):
+                    raise
             db.execute("""CREATE TABLE IF NOT EXISTS native_session(
                 session TEXT NOT NULL, role TEXT NOT NULL, native_id TEXT, primed INTEGER NOT NULL DEFAULT 0,
                 invalidated INTEGER NOT NULL DEFAULT 0, forget_version INTEGER, updated INTEGER NOT NULL,
                 PRIMARY KEY(session,role))""")
-            if "forget_version" not in {r[1] for r in db.execute("PRAGMA table_info(native_session)")}:
+            native_columns = {r[1] for r in db.execute("PRAGMA table_info(native_session)")}
+            if "forget_version" not in native_columns:
                 db.execute("ALTER TABLE native_session ADD COLUMN forget_version INTEGER")
+            if "memory_revision" not in native_columns:
+                db.execute("ALTER TABLE native_session ADD COLUMN memory_revision INTEGER")
             db.execute("""CREATE TABLE IF NOT EXISTS session_note(
                 id INTEGER PRIMARY KEY, session TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL)""")
             db.execute("""UPDATE turn SET state='done',answer='服务在执行中重启，结果待核对。'
@@ -519,6 +545,7 @@ class Runtime:
     def workspace(self, session):
         workspace = self.state / "workspaces" / session
         workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (workspace / "notes").mkdir(mode=0o700, exist_ok=True)
         return workspace
 
     # ---- native session rows --------------------------------------------
@@ -660,7 +687,7 @@ class Runtime:
             if state == "done":
                 db.execute("UPDATE turn SET state='done',answer=? WHERE id=?", (answer, row["id"]))
                 db.execute("""DELETE FROM turn WHERE session=? AND state='done' AND id NOT IN
-                    (SELECT id FROM turn WHERE session=? AND state='done' ORDER BY id DESC LIMIT 12)""",
+                    (SELECT id FROM turn WHERE session=? AND state='done' ORDER BY id DESC LIMIT 500)""",
                     (row["session"], row["session"]))
 
     def execute_turn(self, row):
@@ -753,16 +780,36 @@ class Runtime:
             db.execute("UPDATE native_session SET forget_version=? WHERE session=? AND role=?",
                        (int(forget_version), session, role))
 
+    def mark_memory_revision(self, session, role, memory_revision):
+        with closing(self.db()) as db, db:
+            db.execute("UPDATE native_session SET memory_revision=? WHERE session=? AND role=?",
+                       (int(memory_revision), session, role))
+
     def build_blocks(self, row, ctx, workspace, native, task_id):
         session = row["session"]
         primed = native.primed and not getattr(getattr(native, "client", None), "stateless", False)
         parts = []
+        memory_ctx = ctx.get("memory") if isinstance(ctx, dict) else None
+        core_packet = memory_ctx.get("core") if isinstance(memory_ctx, dict) else None
+        memory_revision = memory_ctx.get("revision") if isinstance(memory_ctx, dict) else None
+        stored_native = self.native_row(session, "exec")
+        stored_revision = stored_native["memory_revision"] if stored_native and "memory_revision" in stored_native.keys() else None
+        core_due = bool(core_packet and core_packet.get("entries")) and (
+            not primed or (type(memory_revision) is int and memory_revision != stored_revision))
+        display_ctx = json.loads(json.dumps(ctx, ensure_ascii=False)) if isinstance(ctx, dict) else {}
+        if isinstance(display_ctx.get("memory"), dict):
+            display_ctx["memory"].pop("core", None)
         if not primed:
             policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")
             parts.append(policy)
             parts.append(format_skill_index())
             parts.append("以上是常驻工作约定与按需 Skill 索引，整个会话持续生效，无需每次重复确认。")
-        parts.append("本轮观测与已有出处：\n" + row["context"])
+        if core_due:
+            parts.append("核心记忆摘要（长期 baseline 与当前有效 exception； forgotten 记录绝不包含；回答跨话题偏好时优先使用）：\n"
+                         + json.dumps(core_packet, ensure_ascii=False))
+            if type(memory_revision) is int:
+                self.mark_memory_revision(session, "exec", memory_revision)
+        parts.append("本轮观测与已有出处：\n" + json.dumps(display_ctx, ensure_ascii=False))
         with closing(self.db()) as db:
             notes = db.execute("SELECT note FROM session_note WHERE session=? ORDER BY id DESC LIMIT 6",
                                (session,)).fetchall()
@@ -777,6 +824,7 @@ class Runtime:
         if briefing:
             parts.append("未完成任务账本（继续前先核对文件、步骤与回执，已确认的步骤不要重做）：\n" + briefing)
         workspace_index = []
+        notes_index = []
         for base, dirs, files in os.walk(workspace):
             depth = len(Path(base).relative_to(workspace).parts)
             if depth >= 2:
@@ -786,13 +834,20 @@ class Runtime:
             for name in sorted(files)[:20]:
                 try:
                     item = Path(base) / name
-                    workspace_index.append({"path": str(item.relative_to(workspace)), "bytes": item.stat().st_size,
-                                            "mtime": int(item.stat().st_mtime)})
-                except OSError:
+                    entry = {"path": str(item.relative_to(workspace)), "bytes": item.stat().st_size,
+                             "mtime": int(item.stat().st_mtime)}
+                    if entry["path"].startswith("notes/") and name.endswith(".md") and item.stat().st_size <= 65536:
+                        excerpt = " ".join(item.read_text(encoding="utf-8", errors="replace")[:700].split())
+                        entry["excerpt"] = excerpt[:500]
+                        notes_index.append(entry)
+                    else:
+                        workspace_index.append(entry)
+                except (OSError, UnicodeError):
                     pass
-            if len(workspace_index) >= 80:
+            if len(notes_index) + len(workspace_index) >= 80:
                 break
-        parts.append("工作区索引：\n" + json.dumps(workspace_index, ensure_ascii=False))
+        workspace_index = (notes_index + workspace_index)[:80]
+        parts.append("工作区索引（notes/*.md 是长期工作笔记，优先阅读并按需更新）：\n" + json.dumps(workspace_index, ensure_ascii=False))
         parts.append(f"当前任务编号 {task_id}，修订 1。产物登记和文件交付前必须核对修订。")
         parts.append("本人当前消息：\n" + (row["message"] or ""))
         text = "\n\n".join(parts)
@@ -970,6 +1025,63 @@ class Runtime:
         except ProcessLookupError:
             return "这轮刚好已经结束；请直接询问结果。"
 
+    def search_history(self, session, spec):
+        """Bounded owner-only recall of original completed QQ turns, with forget filters."""
+        if not isinstance(spec, dict):
+            raise ValueError("invalid history query")
+        query = str(spec.get("query") or "")[:240]
+        limit = spec.get("limit", 5)
+        if type(limit) is not int or not 1 <= limit <= 10:
+            raise ValueError("invalid history limit")
+        since = spec.get("since"); until = spec.get("until")
+        if since is not None and type(since) is not int: raise ValueError("invalid history start")
+        if until is not None and type(until) is not int: raise ValueError("invalid history end")
+        exclusions = spec.get("exclusions") if isinstance(spec.get("exclusions"), dict) else {}
+        source_exclusions = [x for x in exclusions.get("source_message_ids", []) if isinstance(x, dict)][:100]
+        fragment_exclusions = [x for x in exclusions.get("fragments", []) if isinstance(x, dict)][:100]
+        clauses = ["session=?", "state='done'", "message!=''"]
+        args = [session]
+        if since is not None:
+            clauses.append("created>=?"); args.append(since)
+        if until is not None:
+            clauses.append("created<=?"); args.append(until)
+        compact = "".join(query.split())
+        use_fts = len(compact) >= 3
+        sql = "SELECT * FROM turn WHERE " + " AND ".join(clauses)
+        rows = []
+        with closing(self.db()) as db:
+            if use_fts:
+                token = '"' + compact.replace('"', '""') + '"'
+                try:
+                    rows = db.execute(sql + " AND id IN (SELECT rowid FROM turn_fts WHERE turn_fts MATCH ?)"
+                                      " ORDER BY created DESC,id DESC LIMIT 200", (*args, token)).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
+            if not rows and compact:
+                rows = db.execute(sql + " AND (message LIKE ? OR answer LIKE ?) ORDER BY created DESC,id DESC LIMIT 200",
+                                  (*args, "%" + compact + "%", "%" + compact + "%")).fetchall()
+            elif not compact:
+                rows = db.execute(sql + " ORDER BY created DESC,id DESC LIMIT 200", args).fetchall()
+        out = []
+        for row in rows:
+            message = row["message"] or ""; answer = row["answer"] or ""; combined = message + "\n" + answer
+            excluded = False
+            for item in source_exclusions:
+                if row["message_id"] and item.get("message_id") == row["message_id"] and row["created"] <= int(item.get("before", 0)):
+                    excluded = True; break
+            if not excluded:
+                for item in fragment_exclusions:
+                    text = item.get("text")
+                    if isinstance(text, str) and text and text in combined and row["created"] <= int(item.get("before", 0)):
+                        excluded = True; break
+            if excluded:
+                continue
+            out.append({"id": row["id"], "created": row["created"], "message_id": row["message_id"],
+                        "message": message[:1200], "answer": answer[:1600]})
+            if len(out) >= limit:
+                break
+        return {"status": "ok", "turns": out, "count": len(out), "forget_filtered": bool(source_exclusions or fragment_exclusions)}
+
     # ---- delivery and task status ops -------------------------------------
 
     def deliver_file(self, session, spec):
@@ -1051,6 +1163,11 @@ class Handler(socketserver.StreamRequestHandler):
                 return
         elif set(data) == {"session", "reset_history"} and data["reset_history"] is True:
             reply = self.server.runtime.reset_history(session)
+        elif set(data) == {"session", "history"}:
+            try:
+                reply = self.server.runtime.search_history(session, data["history"])
+            except ValueError as exc:
+                reply = {"status": "rejected", "error": str(exc)}
         elif set(data) == {"session", "deliver_file"}:
             try:
                 reply = self.server.runtime.deliver_file(session, data["deliver_file"])

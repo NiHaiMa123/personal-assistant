@@ -313,6 +313,77 @@ def search(db,*,scope,query,now,limit=8):
     fields=("id","kind","key","value","source","since","valid_from","valid_to","record_role","assertion","source_message_id")
     return [{k:r[k] for k in fields} for *_,r in ranked[:limit]]
 
+
+def core_memory_rows(db,*,scope,now,limit=24):
+    """Active baseline rows and currently valid exceptions for the compact core packet."""
+    rows=db.execute("""SELECT * FROM memory WHERE scope=? AND forgotten IS NULL AND superseded IS NULL
+        AND since<=? AND (expires IS NULL OR expires>?)""",(scope,now,now)).fetchall()
+    rows=effective_rows(rows,now)
+    rows=sorted(rows,key=lambda r:(0 if (r["record_role"] or BASELINE)==EXCEPTION else 1,-(r["since"] or 0),-(r["id"] or 0)))
+    fields=("id","kind","key","value","record_role","valid_from","valid_to","source","assertion","source_message_id")
+    return [{k:r[k] for k in fields} for r in rows[:limit]]
+
+
+def history_exclusions(db,*,scope,limit=100):
+    """Expand forget selectors into filters for historical QQ turn recall."""
+    try:
+        events=db.execute("SELECT forget_version,selector,created FROM memory_forget WHERE scope=? ORDER BY id DESC LIMIT ?",
+                          (scope,limit)).fetchall()
+    except sqlite3.Error:
+        return {"source_message_ids":[],"fragments":[]}
+    source={}; fragments={}
+    for event in events:
+        try: selector=json.loads(event["selector"])
+        except (TypeError,ValueError): continue
+        before=int(event["created"])
+        mids=[]
+        if isinstance(selector.get("source_message_id"),str): mids.append(selector["source_message_id"])
+        keys=[]; ids=[]
+        if isinstance(selector.get("key"),str): keys.append(selector["key"])
+        if isinstance(selector.get("record_ids"),list): ids.extend(x for x in selector["record_ids"] if type(x) is int)
+        if keys or ids:
+            marks=",".join("?" for _ in ids) or "NULL"
+            key_marks=",".join("?" for _ in keys) or "NULL"
+            rows=db.execute(f"""SELECT source_message_id FROM memory WHERE scope=?
+                AND (key IN ({key_marks}) OR id IN ({marks}))""",(scope,*keys,*ids)).fetchall()
+            mids.extend(row[0] for row in rows if row[0])
+        for mid in mids:
+            if 0<len(mid)<=256: source[mid]=min(source.get(mid,before),before)
+        fragment=selector.get("fragment")
+        if isinstance(fragment,str) and fragment:
+            fragments[fragment[:200]]=min(fragments.get(fragment[:200],before),before)
+    return {"source_message_ids":[{"message_id":k,"before":v} for k,v in sorted(source.items())],
+            "fragments":[{"text":k,"before":v} for k,v in sorted(fragments.items())]}
+
+
+def validate_extractor_writes(data,*,scope,message_id,session,now):
+    """Validate the small JSON schema accepted from a pluggable semantic extractor."""
+    if not isinstance(data,dict) or set(data)!={"writes"} or not isinstance(data["writes"],list) or len(data["writes"])>4:
+        raise ValueError("extractor output must be exactly one object with a bounded writes list")
+    allowed={"kind","key","value","role","valid_from","valid_to","assertion"}
+    writes=[]
+    for item in data["writes"]:
+        if not isinstance(item,dict) or set(item)-allowed or not {"kind","key","value"}<=set(item):
+            raise ValueError("extractor write has invalid fields")
+        kind,key,value=item["kind"],item["key"],item["value"]
+        if not all(isinstance(x,str) and x.strip() for x in (kind,key,value)) or len(kind)>48 or len(key)>120 or len(value)>1000:
+            raise ValueError("extractor write has invalid memory text")
+        role=item.get("role",BASELINE)
+        assertion=item.get("assertion","assistant_inference")
+        valid_from=item.get("valid_from"); valid_to=item.get("valid_to")
+        if role not in (BASELINE,EXCEPTION) or assertion not in ASSERTIONS:
+            raise ValueError("extractor write has invalid role or assertion")
+        if valid_from is not None and type(valid_from) is not int: raise ValueError("valid_from must be unix seconds")
+        if valid_to is not None and type(valid_to) is not int: raise ValueError("valid_to must be unix seconds")
+        if role==EXCEPTION and valid_to is None: raise ValueError("exceptions require valid_to")
+        operation_key=opkey(scope,message_id,kind,key,"extract",value,valid_from,valid_to,role)
+        write=_write_item(scope,kind,key,value,"后台异步整理",now,message_id,session,
+                          role=role,valid_from=valid_from,valid_to=valid_to)
+        write["assertion"]=assertion
+        write["operation_key"]=operation_key
+        writes.append(write)
+    return writes
+
 def record_event(db,*,scope,message_id,session,content,attachments=None,now):
     with atomic(db):
         db.execute("INSERT OR IGNORE INTO memory_event(scope,message_id,session,content,attachments,received,state) VALUES(?,?,?,?,?,?,'pending')",
@@ -411,10 +482,23 @@ def infer(content,scope,message_id,session,now):
     return writes
 
 
-def extract_one(db,*,scope,worker,now):
+def extract_one(db,*,scope,worker,now,extractor=None):
     claims=claim_event(db,scope=scope,worker=worker,now=now,limit=1)
     if not claims: return {"status":"idle"}
-    row=claims[0]; writes=infer(row["content"],scope,row["message_id"],row["session"],now)
+    row=claims[0]
+    event={"scope":scope,"message_id":row["message_id"],"session":row["session"],
+           "content":row["content"],"attachments":json.loads(row["attachments"] or "[]"),"received":row["received"]}
+    writes=None
+    if extractor is not None:
+        try:
+            raw=extractor.extract(dict(event)) if hasattr(extractor,"extract") else extractor(dict(event))
+            writes=validate_extractor_writes(raw,scope=scope,message_id=row["message_id"],session=row["session"],now=now)
+        except Exception:
+            writes=None
+    if writes is None:
+        # The deterministic extractor is the offline/degraded fallback; an
+        # unavailable or malformed semantic extractor never writes unvalidated data.
+        writes=infer(row["content"],scope,row["message_id"],row["session"],now)
     if not writes:
         with atomic(db): db.execute("UPDATE memory_event SET state='ignored',claim_token=NULL WHERE id=?",(row["id"],))
         return {"status":"ignored","event_id":row["id"]}

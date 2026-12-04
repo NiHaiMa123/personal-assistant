@@ -177,12 +177,15 @@ def main():
             counter += 1
             session_id = "fake-session-%d" % counter
             sessions[session_id] = {"cwd": params.get("cwd", ".")}
-            store(session_id, {"history": []})
+            store(session_id, {"history": [], "mcpServers": params.get("mcpServers", [])})
             send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": session_id}})
         elif method == "session/load":
             session_id = params.get("sessionId", "")
             if (STATE / (session_id + ".json")).exists():
                 sessions[session_id] = {"cwd": params.get("cwd", ".")}
+                data = load(session_id)
+                data["mcpServers"] = params.get("mcpServers", [])
+                store(session_id, data)
                 send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": session_id}})
             else:
                 send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32000, "message": "no such session"}})

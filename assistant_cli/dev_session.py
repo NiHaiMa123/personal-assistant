@@ -18,6 +18,8 @@ import time
 from queue import SimpleQueue
 from uuid import uuid4
 
+from .owner_mcp_server import acp_server_config
+
 MODEL_ID = "swe-2-1-max"
 VALIDATED_BUILD = "3000.15.14"
 SOCKET = "/run/pa-qq-devin/dev.sock"
@@ -523,7 +525,8 @@ class DevController:
             self.client.start()
             if self.session_active:
                 return
-            params = {"cwd": str(self.workspace), "mcpServers": []}
+            params = {"cwd": str(self.workspace),
+                      "mcpServers": [acp_server_config("devin-development", Path(__file__).resolve().parents[1])]}
             if self.session_id and valid_session_id(self.session_id):
                 try:
                     self.client.call("session/load", {"sessionId": self.session_id, **params}, timeout=45)

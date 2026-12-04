@@ -7,7 +7,7 @@ import time
 
 from .__main__ import connect
 from .dev_session import contains_secret
-from .memory_ops import write_fact, search, forget, record_event, extract_one, revision_state
+from .memory_ops import write_fact, search, forget, record_event, extract_one, revision_state, history_exclusions
 from .public_brief import BEIJING
 
 ACTIONS={"query","write","forget","extract"}
@@ -74,13 +74,23 @@ def context_path(path,scope,query,now=None,limit=6):
     now=int(time.time()) if now is None else int(now)
     try:
         with closing(connect(path)) as db:
-            return {"available":True,**_records_payload(search(db,scope=scope,query=query,now=now,limit=limit)),**revision_state(db,scope)}
+            from .owner_context import core_memory_packet
+            return {"available":True,**_records_payload(search(db,scope=scope,query=query,now=now,limit=limit)),
+                    "core":core_memory_packet(path,scope,now),**revision_state(db,scope)}
     except (OSError,sqlite3.Error,ValueError):
-        return {"available":False,"records":[]}
+        return {"available":False,"records":[],"core":{"available":False,"entries":[],"bytes":0}}
+
+
+def history_exclusions_path(path,scope):
+    try:
+        with closing(connect(path)) as db:
+            return history_exclusions(db,scope=scope)
+    except (OSError,sqlite3.Error,ValueError):
+        return {"source_message_ids":[],"fragments":[]}
 
 def record_event_path(path,**kw):
     with closing(connect(path)) as db: record_event(db,**kw)
 
-def extract_path(path,scope,now=None):
+def extract_path(path,scope,now=None,extractor=None):
     now=int(time.time()) if now is None else int(now)
-    with closing(connect(path)) as db: return extract_one(db,scope=scope,worker="qq-chat",now=now)
+    with closing(connect(path)) as db: return extract_one(db,scope=scope,worker="qq-chat",now=now,extractor=extractor)
