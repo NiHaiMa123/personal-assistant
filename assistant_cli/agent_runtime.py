@@ -32,6 +32,60 @@ INITIAL_WAIT = 37
 TURN_LIMIT = 900
 MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
 CLASSIFY_KINDS = {"supplement", "question", "new_task", "unclear"}
+SKILL_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+
+
+def _skill_metadata(path):
+    metadata = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return metadata
+    if not lines or lines[0].strip() != "---":
+        return metadata
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", key):
+            metadata[key] = " ".join(value.strip().split())[:240]
+    return metadata
+
+
+def load_skill_index(root=ROOT):
+    """Return only the small public skill index, never the skill bodies."""
+    root = Path(root)
+    base = root / "agent" / "skills"
+    skills = []
+    if not base.is_dir():
+        return skills
+    for path in sorted(base.glob("*/SKILL.md")):
+        metadata = _skill_metadata(path)
+        name = metadata.get("name") or path.parent.name
+        if not SKILL_NAME_RE.fullmatch(name):
+            continue
+        trigger = metadata.get("trigger") or metadata.get("description") or "相关领域请求"
+        relative = path.relative_to(root).as_posix()
+        skills.append({
+            "name": name,
+            "trigger": trigger,
+            "path": relative,
+            "absolute_path": str((root / relative).resolve()),
+        })
+    return skills
+
+
+def format_skill_index(root=ROOT):
+    skills = load_skill_index(root)
+    if not skills:
+        return "按需 Skills：未安装技能索引。"
+    lines = ["按需 Skills（命中领域时先读取对应 SKILL.md 全文；本索引不是完整说明）："]
+    for skill in skills:
+        lines.append(f"- `{skill['name']}`：{skill['trigger']}。路径：`{skill['absolute_path']}`")
+    return "\n".join(lines)
 
 
 def config(workspace=None, selected=None):
@@ -625,8 +679,8 @@ class Runtime:
         if not primed:
             policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")
             parts.append(policy)
-            parts.append("以上是常驻工作约定，整个会话持续生效，无需每次重复确认。")
-        parts.append("当前可用工具：明确请求公共平台字幕时先用 python3 -m assistant_cli.bilibili_subtitles BV号 分P；不要绕去用登录态、下载或 OCR。时效问题需要备用公开检索时用 python3 -m assistant_cli.public_search，只发公开关键词，打开原始来源核对；尊重只读、禁止联网和不写知识库等要求。旧会话工具说明若不同，以这条为准。")
+            parts.append(format_skill_index())
+            parts.append("以上是常驻工作约定与按需 Skill 索引，整个会话持续生效，无需每次重复确认。")
         parts.append("本轮观测与已有出处：\n" + row["context"])
         with closing(self.db()) as db:
             notes = db.execute("SELECT note FROM session_note WHERE session=? ORDER BY id DESC LIMIT 6",
