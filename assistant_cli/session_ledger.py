@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS delivery(
     revision INTEGER NOT NULL, filename TEXT NOT NULL, file_type INTEGER NOT NULL,
     sha256 TEXT NOT NULL, size INTEGER NOT NULL, body BLOB NOT NULL,
     target TEXT NOT NULL, state TEXT NOT NULL, upload_ref TEXT, send_receipt TEXT,
-    detail TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+    detail TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL, note TEXT, context_written INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS delivery_state ON delivery(state);
 CREATE UNIQUE INDEX IF NOT EXISTS delivery_content_once
     ON delivery(task_id,revision,sha256,filename)
@@ -71,6 +71,12 @@ def init(db):
         return
     with db:
         db.executescript(SCHEMA)
+    delivery_cols = {row[1] for row in db.execute("PRAGMA table_info(delivery)")}
+    with db:
+        if "note" not in delivery_cols:
+            db.execute("ALTER TABLE delivery ADD COLUMN note TEXT")
+        if "context_written" not in delivery_cols:
+            db.execute("ALTER TABLE delivery ADD COLUMN context_written INTEGER NOT NULL DEFAULT 0")
     try:
         import os
         path = db.execute("PRAGMA database_list").fetchone()[2]
@@ -176,7 +182,7 @@ def register_artifact(db, *, task_id, revision, relpath, sha256, size, now):
         return {"status": "ok", "artifact_id": cur.lastrowid, "revision": revision}
 
 
-def register_delivery(db, *, delivery_id, task_id, revision, filename, body, target, now):
+def register_delivery(db, *, delivery_id, task_id, revision, filename, body, target, now, note=None):
     """Store one artifact version for delivery under a stable content identity.
 
     The revision check and the send qualification claim share this transaction.
@@ -204,9 +210,10 @@ def register_delivery(db, *, delivery_id, task_id, revision, filename, body, tar
                     "revision": revision}
         db.execute(
             "INSERT INTO delivery(id,task_id,artifact_id,revision,filename,file_type,sha256,size,"
-            "body,target,state,upload_ref,send_receipt,detail,created,updated) "
-            "VALUES(?,?,NULL,?,?,?,?,?,?,?,'registered',NULL,NULL,NULL,?,?)",
-            (delivery_id, task_id, revision, filename, file_type, sha256, len(body), body, target, now, now))
+            "body,target,state,upload_ref,send_receipt,detail,created,updated,note) "
+            "VALUES(?,?,NULL,?,?,?,?,?,?,?,'registered',NULL,NULL,NULL,?,?,?)",
+            (delivery_id, task_id, revision, filename, file_type, sha256, len(body), body, target, now, now,
+             (note or "")[:300]))
         return {"status": "registered", "delivery_id": delivery_id, "revision": revision, "sha256": sha256,
                 "file_type": file_type, "size": len(body)}
 

@@ -32,14 +32,23 @@ def notification_text(items):
     return text
 
 
-def deliver_once(call=notify, sender=None):
+def deliver_once(call=notify, sender=None, *, writeback=None, gateway=None):
     claimed = json.loads(call({"action": "claim"}))
     items = claimed.get("items", [])
     counts = {"claimed": len(items), "accepted": 0, "unknown": 0}
     if not items:
         return counts
+    body = notification_text(items)
+    if gateway is not None:
+        try:
+            if gateway.status() != "active":
+                gateway.recover()
+                if gateway.status() != "active":
+                    body += "\n（提示：当前接收网关离线，回复可能无法送达。）"
+        except Exception:
+            pass
     try:
-        receipt = sender(notification_text(items)) if sender else None
+        receipt = sender(body) if sender else None
     except Exception:
         receipt = None
     if not isinstance(receipt, str) or not receipt.strip():
@@ -53,6 +62,11 @@ def deliver_once(call=notify, sender=None):
         if result.get("status") in ("accepted", "duplicate_accepted"):
             counts["accepted"] += 1
     counts["unknown"] = len(items) - counts["accepted"]
+    if counts["accepted"] > 0 and writeback is not None:
+        try:
+            writeback(items, receipt.strip(), body)
+        except Exception:
+            pass
     return counts
 
 
@@ -61,7 +75,20 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_-]{12,128}", owner):
         raise ValueError("invalid owner")
     cfg = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "config").read_text())
-    counts = deliver_once(sender=lambda body: asyncio.run(send(body, owner, cfg)))
+    from assistant_cli import outbound_bus
+    import hashlib, time
+    def _wb(items, receipt, body):
+        if not Path(CHAT_SOCKET).exists():
+            return False
+        tokens = ",".join(str(i.get("token", "")) for i in items)
+        oid = hashlib.sha256(("follow:" + tokens).encode()).hexdigest()
+        row = {"id": oid, "kind": "follow", "source_task_id": "follow-batch",
+               "session": outbound_bus.owner_session(owner), "payload_type": "text",
+               "summary": "关注的公开更新（" + str(len(items)) + "条）", "body": body,
+               "accepted_at": int(time.time()), "receipt": receipt}
+        return outbound_bus.writeback_via_chat(CHAT_SOCKET, row, timeout=5)
+    counts = deliver_once(sender=lambda body: asyncio.run(send(body, owner, cfg)),
+                          writeback=_wb, gateway=outbound_bus.SystemdGateway())
     print("QQ follow notifications " + json.dumps(counts, separators=(",", ":")), flush=True)
     return 0 if counts["unknown"] == 0 else 3
 

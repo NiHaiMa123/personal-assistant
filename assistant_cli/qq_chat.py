@@ -222,6 +222,24 @@ class Conversation:
                 return json.dumps(follow_delivery.execute_paths(text, state=self.follow_db, knowledge=self.public_db), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "关注投递操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
+        if name == "outbound-feedback":
+            if not self.agent_socket:
+                return json.dumps({"status": "error", "error": "agent unavailable"}, ensure_ascii=False)
+            try:
+                data = json.loads(text or "{}")
+                if not isinstance(data, dict) or not {"outbound_id","kind","source_task_id","session","summary"} <= set(data):
+                    raise ValueError("invalid outbound feedback")
+                if set(data) - {"outbound_id","kind","source_task_id","session","payload_type","summary","body","filename","accepted_at","receipt_present"}:
+                    raise ValueError("invalid outbound feedback fields")
+                data["exclusions"] = memory_tool.history_exclusions_path(self.memory_db, self.owner_scope)
+                target = data.get("session")
+                if not isinstance(target, str) or not re.fullmatch("[0-9a-f]{64}", target):
+                    raise ValueError("invalid outbound session")
+                result = exchange(self.agent_socket, {"session": target, "record_outbound": data}, timeout=8)
+                return json.dumps(result, ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                detail = str(exc) if type(exc) is ValueError else type(exc).__name__
+                return json.dumps({"status": "error", "error": detail}, ensure_ascii=False)
         if name == "location":
             path = os.environ.get("PA_LOCATION_DB")
             return location_tool.reply(path) if path else "手机位置还未接入。"

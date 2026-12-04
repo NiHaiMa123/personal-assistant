@@ -30,6 +30,11 @@ def _digest(fields):
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
 
 
+def dialogue_session_key(owner, memory_path, scope, dialogue_session):
+    """Stable owner conversation key shared by ingress and proactive write-backs."""
+    return _digest([owner, scope, dialogue_session, str(Path(memory_path).resolve())])
+
+
 def _reference(db, scope, record_id):
     # Superseding a record keeps its identity. Deletion and rowid reuse do not.
     return db.execute("""SELECT key,id,scope,kind,value,source,since,expires FROM memory
@@ -193,7 +198,7 @@ class MemoryReplies:
             return None
 
     def _session_key(self, owner):
-        return _digest([owner, self.scope, self.session, str(self.path.resolve())])
+        return dialogue_session_key(owner, self.path, self.scope, self.session)
 
     def _chat(self, receipt, session_key, text, mid=None):
         from .qq_chat import OFFLINE, request

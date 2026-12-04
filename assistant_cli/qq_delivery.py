@@ -18,7 +18,7 @@ import re
 import sys
 import time
 
-from . import session_ledger
+from . import outbound_bus, session_ledger
 
 STATE = Path("/var/lib/pa-qq")
 LEDGER = Path("/var/lib/pa-qq-delivery/ledger.sqlite")
@@ -60,6 +60,78 @@ async def platform_phase(row, cfg, owner, phase, file_ref=None):
         if not isinstance(receipt, str) or not receipt:
             raise RuntimeError("no_receipt")
         return receipt
+
+
+async def platform_outbound_phase(row, cfg, owner, phase, file_ref=None):
+    """Platform sender for unified outbound text/file rows."""
+    import httpx
+    from qqbot_agent_sdk import QQApiClient
+    from qqbot_agent_sdk.dto import RichMediaMessage, MessageToCreate, MediaInfo
+    logging.disable(logging.CRITICAL)
+    client = QQApiClient(cfg["app_id"], cfg["client_secret"])
+    async with httpx.AsyncClient() as http:
+        client.setup(http)
+        await client.ensure_token()
+        if row["payload_type"] == "text":
+            message = client.build_text_body(row["body"], markdown=False)
+            sent = await asyncio.wait_for(client.post_c2c_message(owner, message), timeout=20)
+            receipt = (sent or {}).get("id")
+            if not isinstance(receipt, str) or not receipt:
+                raise RuntimeError("no_receipt")
+            return receipt
+        if phase == "upload":
+            media = RichMediaMessage(
+                file_type=row["file_type"], srv_send_msg=False,
+                file_data=base64.b64encode(row["payload"]).decode("ascii"),
+                file_name=row["filename"])
+            reply = await asyncio.wait_for(client.upload_c2c_file(owner, media), timeout=60)
+            ref = (reply or {}).get("file_info")
+            if not isinstance(ref, str) or not ref:
+                raise RuntimeError("no_file_info")
+            return ref
+        message = MessageToCreate(msg_type=7, msg_id="", media=MediaInfo(file_info=file_ref))
+        sent = await asyncio.wait_for(client.post_c2c_message(owner, message), timeout=20)
+        receipt = (sent or {}).get("id")
+        if not isinstance(receipt, str) or not receipt:
+            raise RuntimeError("no_receipt")
+        return receipt
+
+
+def chat_writeback(row, chat_socket="/run/pa-qq-chat/chat.sock"):
+    return outbound_bus.writeback_via_chat(chat_socket, row, timeout=8)
+
+
+def artifact_writeback(db, row, chat_socket="/run/pa-qq-chat/chat.sock"):
+    task = db.execute("SELECT session FROM task WHERE id=?", (row["task_id"],)).fetchone()
+    if task is None:
+        return False
+    summary = (row["note"] if "note" in row.keys() and row["note"] else "文件 " + row["filename"])
+    import hashlib
+    writeback_id = hashlib.sha256(("artifact-delivery:" + row["id"]).encode()).hexdigest()
+    payload = {"id": writeback_id, "kind": "file_delivery", "source_task_id": "task-" + str(row["task_id"]),
+               "session": task["session"], "payload_type": "file", "summary": summary,
+               "body": summary, "filename": row["filename"], "accepted_at": row["updated"],
+               "receipt": row["send_receipt"]}
+    return outbound_bus.writeback_via_chat(chat_socket, payload, timeout=8)
+
+
+def process_artifact_writebacks(db, now, chat_socket="/run/pa-qq-chat/chat.sock", *, limit=3):
+    from assistant_cli.backup import on_recovery_hold
+    if on_recovery_hold(db):
+        return {"attempted": 0, "written": 0}
+    rows = db.execute("""SELECT * FROM delivery WHERE state='sent' AND context_written=0
+        ORDER BY updated LIMIT ?""", (int(limit),)).fetchall()
+    written = 0
+    for row in rows:
+        try:
+            result = artifact_writeback(db, row, chat_socket)
+        except Exception:
+            continue
+        if isinstance(result, dict) and result.get("status") in ("recorded", "duplicate", "redacted"):
+            with db:
+                db.execute("UPDATE delivery SET context_written=1,updated=? WHERE id=?", (now, row["id"]))
+            written += 1
+    return {"attempted": len(rows), "written": written}
 
 
 def process_row(db, row, now, sender):
@@ -110,12 +182,14 @@ def run_once(db, now, sender, *, limit=MAX_BATCH):
     return counts
 
 
-def serve(db_path, cfg_provider, owner_provider, *, interval=2.0, sender=None, once=False):
+def serve(db_path, cfg_provider, owner_provider, *, interval=2.0, sender=None, once=False, limit=MAX_BATCH):
     with closing(session_ledger.connect(db_path)) as db:
         session_ledger.init(db)
+        outbound_bus.init(db)
         recovered = session_ledger.recover_interrupted(db, int(time.time()))
-        if recovered["unknown"]:
-            print("QQ delivery recovered unknown sends: " + str(recovered["unknown"]), flush=True)
+        outbound_recovered = outbound_bus.recover_interrupted(db, int(time.time()))
+        if recovered["unknown"] or outbound_recovered["unknown"]:
+            print("QQ delivery recovered unknown sends: " + str(recovered["unknown"] + outbound_recovered["unknown"]), flush=True)
         while True:
             now = int(time.time())
             cfg = cfg_provider()
@@ -124,7 +198,21 @@ def serve(db_path, cfg_provider, owner_provider, *, interval=2.0, sender=None, o
             if use is None:
                 def use(row, phase, file_ref):
                     return asyncio.run(platform_phase(row, cfg, owner, phase, file_ref))
-            counts = run_once(db, now, use)
+            counts = run_once(db, now, use, limit=limit)
+            if sender is None:
+                def outbound_sender(row, phase, file_ref):
+                    return asyncio.run(platform_outbound_phase(row, cfg, owner, phase, file_ref))
+            else:
+                outbound_sender = sender
+            gateway = outbound_bus.SystemdGateway()
+            outbound_counts = outbound_bus.process_pending(
+                db, now, outbound_sender, gateway=gateway,
+                writeback=lambda row: chat_writeback(row), limit=limit)
+            artifact_writebacks = process_artifact_writebacks(db, now)
+            counts["outbound_claimed"] = outbound_counts["claimed"]
+            counts["outbound_accepted"] = outbound_counts["accepted"]
+            counts["outbound_unknown"] = outbound_counts["unknown"]
+            counts["context_written"] = outbound_counts["writebacks"] + artifact_writebacks["written"]
             if once:
                 return counts
             if any(counts[key] for key in ("claimed", "sent", "failed", "unknown")):

@@ -14,25 +14,52 @@ def reminder_text(task):
     return text
 
 
-def deliver_due(db, now, sender, *, limit=3):
+def _gateway_suffix(gateway):
+    if gateway is None:
+        return ""
+    try:
+        if gateway.status() == "active":
+            return ""
+        gateway.recover()
+        if gateway.status() == "active":
+            return ""
+        return "\n（提示：当前接收网关离线，回复可能无法送达。）"
+    except Exception:
+        return ""
+
+
+def deliver_due(db, now, sender, *, limit=3, writeback=None, gateway=None):
     """Send at most limit current reminders; ambiguous sends are never retried."""
     if not 1 <= limit <= 10:
         raise ValueError("invalid reminder batch limit")
     counts = {"eligible": 0, "claimed": 0, "accepted": 0, "unknown": 0, "skipped": 0}
-    for preview in tasks.sweep(db, now)[:limit]:
+    if writeback is not None:
+        counts["writebacks"] = 0
+    due = tasks.sweep(db, now)[:limit]
+    gw_note = _gateway_suffix(gateway) if due else ""
+    for preview in due:
         counts["eligible"] += 1
         task = tasks.claim(db, preview["task_id"], preview["revision"], now)
         if task is None:
             counts["skipped"] += 1
             continue
         counts["claimed"] += 1
+        body = reminder_text(task)
+        if gw_note and len((body + gw_note).encode("utf-8")) <= 1200:
+            body = body + gw_note
         try:
-            receipt = sender(reminder_text(task), task)
+            receipt = sender(body, task)
         except Exception:
             receipt = None
         if isinstance(receipt, str) and receipt.strip() and tasks.accepted(
                 db, task["task_id"], task["revision"], receipt.strip(), now):
             counts["accepted"] += 1
+            if writeback is not None:
+                try:
+                    if writeback(task, receipt.strip(), body):
+                        counts["writebacks"] += 1
+                except Exception:
+                    pass
         else:
             counts["unknown"] += 1
     return counts

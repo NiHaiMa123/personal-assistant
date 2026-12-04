@@ -103,7 +103,24 @@ def load_qq_sender():
     return sender
 
 
-def execute_claim(db, claim, endpoint, *, sender=None, timeout=420):
+def _bus_writeback_row(claim, body, receipt, accepted_at):
+    import hashlib
+    ident = hashlib.sha256(f"schedule:{claim['schedule_id']}:{claim['revision']}:{claim['due_ts']}".encode()).hexdigest()
+    return {
+        "id": ident,
+        "kind": "schedule",
+        "source_task_id": f"schedule-{claim['schedule_id']}-r{claim['revision']}",
+        "session": claim["runtime_session"],
+        "payload_type": "text",
+        "summary": (claim.get("instruction") or body)[:200],
+        "body": body,
+        "accepted_at": int(accepted_at),
+        "receipt": receipt,
+    }
+
+
+def execute_claim(db, claim, endpoint, *, sender=None, timeout=420, ledger_path=None,
+                  chat_socket=None, gateway=None):
     if not schedules.claim_is_current(db, claim):
         schedules.finish_claim(db, claim["claim_token"], "superseded", "schedule edited or cancelled")
         return "superseded"
@@ -118,10 +135,40 @@ def execute_claim(db, claim, endpoint, *, sender=None, timeout=420):
         if sender is None:
             schedules.record_notification(db, claim["claim_id"], "not_sent", "sender_unavailable")
         else:
-            try:
-                receipt = sender(notification_body(claim, reply), claim)
-            except Exception:
-                receipt = None
+            body = notification_body(claim, reply)
+            now_ts = int(time.time())
+            receipt = None
+            if ledger_path is not None:
+                from . import outbound_bus
+                wb = (lambda row: outbound_bus.writeback_via_chat(chat_socket, row)) if chat_socket else None
+                dedupe = f"schedule:{claim['schedule_id']}:{claim['revision']}:{claim['due_ts']}"
+                with closing(outbound_bus.connect(ledger_path)) as ldb:
+                    res = outbound_bus.deliver_text(
+                        ldb,
+                        sender=lambda row, phase, _ref: sender(row["body"], claim),
+                        gateway=gateway,
+                        writeback=wb,
+                        now=now_ts,
+                        kind="schedule",
+                        source_task_id=f"schedule-{claim['schedule_id']}",
+                        dedupe_key=dedupe,
+                        body=body,
+                        session=claim["runtime_session"],
+                        summary=(claim.get("instruction") or body)[:200],
+                        critical=True,
+                    )
+                receipt = outbound_bus.accepted_receipt(res)
+            else:
+                try:
+                    receipt = sender(body, claim)
+                except Exception:
+                    receipt = None
+                if isinstance(receipt, str) and receipt.strip() and chat_socket:
+                    try:
+                        from . import outbound_bus
+                        outbound_bus.writeback_via_chat(chat_socket, _bus_writeback_row(claim, body, receipt.strip(), now_ts))
+                    except Exception:
+                        pass
             if isinstance(receipt, str) and receipt.strip():
                 schedules.record_notification(db, claim["claim_id"], "sent", receipt.strip())
             else:
@@ -130,7 +177,7 @@ def execute_claim(db, claim, endpoint, *, sender=None, timeout=420):
 
 
 def run_once(db_path, endpoint=DEFAULT_SOCKET, *, now=None, limit=schedules.CLAIM_BATCH_LIMIT,
-             dry_run=False, sender=None, timeout=420):
+             dry_run=False, sender=None, timeout=420, ledger_path=None, chat_socket=None, gateway=None):
     now = int(time.time()) if now is None else int(now)
     with closing(schedules.connect(db_path)) as db:
         if dry_run:
@@ -144,7 +191,7 @@ def run_once(db_path, endpoint=DEFAULT_SOCKET, *, now=None, limit=schedules.CLAI
         counts = {"dry_run": False, "due": len(claims), "claimed": len(claims), "done": 0,
                   "unknown": 0, "superseded": 0, "skipped": len(skipped)}
         for claim in claims:
-            result = execute_claim(db, claim, endpoint, sender=sender, timeout=timeout)
+            result = execute_claim(db, claim, endpoint, sender=sender, timeout=timeout, ledger_path=ledger_path, chat_socket=chat_socket, gateway=gateway)
             counts[result] = counts.get(result, 0) + 1
         return counts
 
@@ -158,6 +205,8 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--qq-notify", action="store_true",
                         help="send owner-c2c schedule notifications through the bound QQ owner channel")
+    parser.add_argument("--chat-socket", default=os.environ.get("PA_OWNER_TOOLS_SOCKET"))
+    parser.add_argument("--ledger", default=os.environ.get("PA_DELIVERY_LEDGER"))
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         parser.error("run under the schedule service account")
@@ -165,7 +214,8 @@ def main(argv=None):
     if args.qq_notify and not args.dry_run:
         sender = load_qq_sender()
     counts = run_once(args.db, args.socket, limit=args.limit, dry_run=args.dry_run,
-                      sender=sender, timeout=args.timeout)
+                      sender=sender, timeout=args.timeout, ledger_path=args.ledger,
+                      chat_socket=args.chat_socket)
     print("owner schedules " + json.dumps(counts, ensure_ascii=False, separators=(",", ":")), flush=True)
     return 0
 

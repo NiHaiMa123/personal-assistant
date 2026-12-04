@@ -284,3 +284,5 @@ tests/test_workspace_browser.py
 tests/test_runtime_process_cleanup.py
 assistant_cli/provider_print.py
 tests/test_provider_print.py
+assistant_cli/outbound_bus.py
+tests/test_outbound_bus.py

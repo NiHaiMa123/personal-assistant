@@ -44,7 +44,20 @@ def read_report(path, now):
     return message
 
 
-def dispatch(db, now, body, sender):
+def writeback_digest(day, body, receipt, owner, *, chat_socket="/run/pa-qq-chat/chat.sock"):
+    if not Path(chat_socket).exists():
+        return False
+    from assistant_cli import outbound_bus
+    import hashlib, time
+    oid = hashlib.sha256(("digest:" + str(day)).encode()).hexdigest()
+    row = {"id": oid, "kind": "daily_digest", "source_task_id": f"digest-{day}",
+           "session": outbound_bus.owner_session(owner), "payload_type": "text",
+           "summary": f"{day} AI 早报", "body": body,
+           "accepted_at": int(time.time()), "receipt": receipt or "accepted"}
+    return outbound_bus.writeback_via_chat(chat_socket, row, timeout=5)
+
+
+def dispatch(db, now, body, sender, *, writeback=None):
     if not body:
         return "skipped_not_fresh"
     day = now.astimezone(ZONE).date().isoformat()
@@ -97,6 +110,11 @@ def dispatch(db, now, body, sender):
                 db.execute("UPDATE digest_delivery SET state='conflict' WHERE day=? AND attempted=?",
                            (day, now.isoformat()))
                 return "receipt_conflict"
+    if writeback is not None:
+        try:
+            writeback(day, body, received)
+        except Exception:
+            pass
     return "accepted"
 
 
@@ -124,7 +142,8 @@ def main():
         raise ValueError("invalid owner")
     cfg = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "config").read_text())
     with closing(sqlite3.connect(STATE / "digest-delivery.sqlite", timeout=5)) as db:
-        result = dispatch(db, now, body, lambda content: asyncio.run(send(content, owner, cfg)))
+        result = dispatch(db, now, body, lambda content: asyncio.run(send(content, owner, cfg)),
+                          writeback=lambda d, b, r: writeback_digest(d, b, r, owner))
     print("QQ digest " + result, flush=True)
     return 0 if result in {"accepted","skipped_duplicate","recovery_hold"} else 3
 

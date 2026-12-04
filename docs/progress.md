@@ -263,3 +263,5 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 ### 第二阶段里程碑 4：统一底座收敛与生产回归（12 月 4 日，北京时间）
 
 架构文档已明确后续个人功能统一走 **Agent Skills + 通用主动调度引擎 + 统一投递账本 + 本地 MCP Server**。08:30 早报、重置提醒、关注源复查仍由既有状态库/计时器/投递账本承载，本阶段不改变其数据规则。最终提交由 `deploy-core-release.sh` 作为同一不可变 release 切换：stage manifest 完整（286 个文件）、全量 **398 项 unittest 通过**，owner-agent、chat broker、delivery transport 与两阶段 QQ gateway hook 都来自同一提交；`pa-qq`、`pa-qq-chat`、`pa-owner-agent`、`pa-qq-delivery` 全部 active，三个核心 WorkingDirectory 指向该 release，`/run/pa-qq-chat/chat.sock` 与 `/run/pa-owner-agent/agent.sock` 对授权账号可连接，QQ gateway 已 connected。验证只连接 socket 并观察服务状态，没有向本人 QQ 或手机发送测试消息。
+
+- **第三阶段里程碑 1（2026-12-04 15:31:30 CST）**：实现统一主动外发总线 `assistant_cli/outbound_bus.py` 与 `qq_delivery.py` 集成，打通 `schedule_runner`、`reminder_delivery`、`qq_follow_send`、`qq_digest` 与文件交付的自动上下文回写（经 `qq_chat` `outbound-feedback` → `Runtime.record_outbound` 归档进 `session_note` 与 `turns.sqlite`，严格按 `forget_version` 脱敏）及接收网关 `pa-qq` 健康检查与单次自愈提示；全量 403 项 unittest 与 manifest（288 文件）全部通过，未发 QQ 测试消息。

@@ -814,7 +814,7 @@ class Runtime:
             notes = db.execute("SELECT note FROM session_note WHERE session=? ORDER BY id DESC LIMIT 6",
                                (session,)).fetchall()
         if notes:
-            parts.append("任务执行期间你单独回复过的内容：\n" + "\n".join("· " + n["note"] for n in reversed(notes)))
+            parts.append("最近单独回复与主动外发记录：\n" + "\n".join("· " + n["note"] for n in reversed(notes)))
         briefing = ""
         try:
             with closing(self.ledger()) as ledger:
@@ -1082,6 +1082,47 @@ class Runtime:
                 break
         return {"status": "ok", "turns": out, "count": len(out), "forget_filtered": bool(source_exclusions or fragment_exclusions)}
 
+
+    def record_outbound(self, session, spec):
+        """Archive one platform-accepted proactive outbound message exactly once."""
+        if not valid_session(session) or not isinstance(spec, dict):
+            raise ValueError("invalid outbound writeback")
+        if spec.get("session") != session:
+            raise ValueError("outbound session mismatch")
+        outbound_id = str(spec.get("outbound_id") or "")
+        if not re.fullmatch(r"[0-9a-f]{16,80}", outbound_id):
+            raise ValueError("invalid outbound id")
+        kind = str(spec.get("kind") or "notification")[:64]
+        source = str(spec.get("source_task_id") or "unknown")[:180]
+        summary = str(spec.get("summary") or "")[:420]
+        body = str(spec.get("body") or "")[:1800]
+        payload_type = str(spec.get("payload_type") or "text")[:20]
+        exclusions = spec.get("exclusions") if isinstance(spec.get("exclusions"), dict) else {}
+        fragments = [x.get("text") for x in exclusions.get("fragments", []) if isinstance(x, dict)]
+        combined = summary + "\n" + body
+        redacted = any(isinstance(x, str) and x and x in combined for x in fragments)
+        if redacted:
+            summary = "一条主动外发已按遗忘要求隐藏内容"
+            body = "内容已按遗忘要求隐藏。"
+        now = int(time.time())
+        created = spec.get("accepted_at") if type(spec.get("accepted_at")) is int else now
+        mid = "outbound:" + outbound_id
+        marker = f"[主动外发:{kind}] {summary or source}"
+        note = f"外发已接受｜类型:{kind}｜来源:{source}｜摘要:{summary or payload_type}"
+        context = json.dumps({"automation": {"kind": "outbound_writeback"},
+                              "outbound": {"id": outbound_id, "kind": kind, "source_task_id": source,
+                                           "payload_type": payload_type, "redacted": redacted}},
+                             ensure_ascii=False, separators=(",", ":"))
+        with closing(self.db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute("""INSERT OR IGNORE INTO turn(session,message,context,state,answer,created,message_id)
+                VALUES(?,?,?,?,?,?,?)""", (session, marker[:1200], context, "done", body[:1800], created, mid))
+            if not cur.rowcount:
+                return {"status": "duplicate", "redacted": redacted}
+            db.execute("INSERT INTO session_note(session,note,created) VALUES(?,?,?)",
+                       (session, note[:400], created))
+        return {"status": "redacted" if redacted else "recorded", "redacted": redacted}
+
     # ---- delivery and task status ops -------------------------------------
 
     def deliver_file(self, session, spec):
@@ -1114,7 +1155,7 @@ class Runtime:
             filename = spec.get("filename") if isinstance(spec.get("filename"), str) else target.name
             result = session_ledger.register_delivery(
                 ledger, delivery_id=uuid4().hex, task_id=task["id"], revision=revision,
-                filename=filename, body=body, target="owner", now=int(time.time()))
+                filename=filename, body=body, target="owner", now=int(time.time()), note=spec.get("note"))
             result["task_id"] = task["id"]
             result["current_revision"] = revision
             return result
@@ -1166,6 +1207,11 @@ class Handler(socketserver.StreamRequestHandler):
         elif set(data) == {"session", "history"}:
             try:
                 reply = self.server.runtime.search_history(session, data["history"])
+            except ValueError as exc:
+                reply = {"status": "rejected", "error": str(exc)}
+        elif set(data) == {"session", "record_outbound"}:
+            try:
+                reply = self.server.runtime.record_outbound(session, data["record_outbound"])
             except ValueError as exc:
                 reply = {"status": "rejected", "error": str(exc)}
         elif set(data) == {"session", "deliver_file"}:
