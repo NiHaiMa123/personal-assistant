@@ -235,3 +235,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 ### 里程碑 2：按需加载 Agent Skills（12 月 4 日，北京时间）
 
 `dabf40f` 已把常驻提示瘦身为核心职责、授权边界、事实/出处纪律和按需 Skill 指引；新增 `memory-and-profile`、`reminders-and-schedules`、`brief-and-offers`、`knowledge-and-search`、`resets-and-subtitles`、`file-delivery-and-workspace`、`project-goal-and-ops` 七份 `agent/skills/<名称>/SKILL.md`。`agent_runtime` 启动原生会话时只注入 Skill 名称、触发条件和可读绝对路径，不再注入工具 JSON 细节或 Skill 正文；命中领域后由主脑按需读取全文。七份 Skill 已列入 `deploy/stage-files.txt` 并纳入核心 manifest 必填项。专项 4 项、manifest 8 项和完整 **351 项 unittest 通过**。本次为源码与发布清单收口，生产统一切换在里程碑 5 执行；未向 QQ 发送测试消息。
+
+### 里程碑 3：自然语言调度引擎（12 月 4 日，北京时间）
+
+新增 SQLite 调度状态机、owner-facing `schedule` 工具和 `pa-owner-schedule` oneshot/timer 模板。支持 once/daily/weekly 及受限五字段 cron（数字、星号、逗号、区间、步长），所有 wall time 按 Asia/Shanghai 解释并持久化；每次运行以 `(schedule_id,revision,due_ts)` 原子领取，编辑/取消递增 revision 并使旧领取失效，租约到期可按同一稳定三元组回收，停机漏跑只合并为最新一次，单 schedule 每小时运行次数超限则进入一小时节流。调度创建的自动化会话带固定 runtime session，禁止嵌套再创建调度；任务文本明确禁止主动 QQ 和已读回执推断，owner-c2c 通知只在用户显式要求时注入单独 sender，平台接受不等同手机送达。专项覆盖创建/编辑/取消、并发原子键、漏跑合并、租约恢复、限流、干跑无领取、假 owner-agent socket、防循环和 systemd 形状；完整 **365 项 unittest 通过**，systemd-analyze verify 通过，隔离干跑无 claim、无 socket、无 QQ 发送。本次仍未启用生产调度 timer，统一切换在里程碑 5 执行；未向 QQ 发送测试消息。

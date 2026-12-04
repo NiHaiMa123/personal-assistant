@@ -263,3 +263,11 @@ tests/test_memory_release.py
 tests/test_qq_public_subtitles.py
 tests/test_qq_round_controls.py
 tests/test_skill_index.py
+assistant_cli/schedules.py
+assistant_cli/schedule_tool.py
+assistant_cli/schedule_runner.py
+deploy/systemd/pa-owner-schedule.service
+deploy/systemd/pa-owner-schedule.timer
+tests/test_schedules.py
+tests/test_schedule_runner.py
+tests/test_schedule_integration.py

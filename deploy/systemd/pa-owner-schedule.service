@@ -1,0 +1,27 @@
+[Unit]
+Description=Run due personal assistant owner schedules
+Wants=network-online.target
+After=network-online.target pa-owner-agent.service
+ConditionPathExists=/run/pa-owner-agent/agent.sock
+
+[Service]
+Type=oneshot
+User=pa-brain
+Group=pa-qq
+WorkingDirectory=@RELEASE@
+Environment=HOME=/var/lib/pa-brain
+Environment=LANG=C.UTF-8
+Environment=PA_SCHEDULE_DB=/var/lib/pa-qq-chat/schedules.sqlite
+Environment=PA_OWNER_AGENT_SOCKET=/run/pa-owner-agent/agent.sock
+LoadCredential=config:/etc/pa-qq/credentials.json
+LoadCredential=owner:/var/lib/pa-qq/owner
+ExecStart=/opt/personal-assistant/qq-venv/bin/python -B -m assistant_cli.schedule_runner --db /var/lib/pa-qq-chat/schedules.sqlite --socket /run/pa-owner-agent/agent.sock --limit 2 --qq-notify
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pa-qq-chat
+InaccessiblePaths=-/var/lib/pa-qq -/var/lib/pa-qq-memory -/var/lib/pa-owner-agent -/etc/ssh
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=10min
+UMask=0007
+MemoryMax=192M

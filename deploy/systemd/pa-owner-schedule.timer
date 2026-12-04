@@ -1,0 +1,11 @@
+[Unit]
+Description=Check personal assistant owner schedules every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Persistent=true
+Unit=pa-owner-schedule.service
+
+[Install]
+WantedBy=timers.target
