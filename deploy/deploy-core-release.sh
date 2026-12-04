@@ -357,7 +357,7 @@ say "starting ops broker"
 sudo -n systemctl start pa-ops-broker.service
 broker_ready=0
 for _ in $(seq 1 15); do
-    if sudo -n -u pa-brain test -S /run/pa-ops-broker/ops.sock; then
+    if sudo -n -u pa-qq test -S /run/pa-ops-broker/ops.sock; then
         broker_ready=1
         break
     fi
@@ -382,7 +382,7 @@ sudo -n systemctl start pa-qq-chat.service
 chat_ready=0
 for _ in $(seq 1 30); do
     if sudo -n -u pa-qq test -S /run/pa-qq-chat/chat.sock
-sudo -n -u pa-brain test -S /run/pa-ops-broker/ops.sock; then
+sudo -n -u pa-qq test -S /run/pa-ops-broker/ops.sock; then
         chat_ready=1
         break
     fi
