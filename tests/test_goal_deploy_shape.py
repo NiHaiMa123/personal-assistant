@@ -120,6 +120,8 @@ class GoalDeployShapeTests(unittest.TestCase):
     def test_production_layout_marker_requires_root_owned_pairing(self):
         production = self.root / "checkpoint-code-production"
         build(Path(__file__).resolve().parents[1], production, require_root_owner=True)
+        if os.geteuid() == 0:
+            os.chown(production / "checkpoint_launcher.py", 65534, 65534)
         self.assertFalse(layout_complete(production))
         probe = self.run_shell(launcher_command(
             production, "checkpoint", "--db", str(self.root / "x.sqlite"), "--job", "a" * 32,

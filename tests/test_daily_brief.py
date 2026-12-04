@@ -54,7 +54,8 @@ class DailyBriefTests(unittest.TestCase):
 
     def test_owner_tool_reads_only_the_published_daily_brief(self):
         chat = Conversation(self.root/"no-cli", self.root/"public.sqlite")
-        missing = chat.tool("a" * 64, "brief", "")
+        with patch("assistant_cli.qq_chat.daily_brief.read_current", return_value=None):
+            missing = chat.tool("a" * 64, "brief", "")
         self.assertIn("没有可读取的已发布日报", missing)
         with patch("assistant_cli.qq_chat.daily_brief.read_current", return_value=self.body.strip()):
             self.assertEqual(chat.tool("a" * 64, "brief", ""), self.body.strip())
