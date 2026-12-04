@@ -231,3 +231,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 ### 里程碑 1：统一核心发布收口（12 月 4 日，北京时间）
 
 首次实机切换 `19810dc` 时暴露发布目录沿用 0700 权限、owner-agent 不能进入工作目录，且回滚路径未清理 start-limit；已在 `5075318` 修复为发布树递归 `u=rwX,go=rX`、用三个服务账号做读检查，并在重启前清理核心单元失败状态。最终 `deploy/deploy-core-release.sh 5075318f299cf4c11d2a69ca24deba32e30225aa` 在不可变源码导出中跑完 **347 项 unittest 通过**后完成切换：`pa-owner-agent`、`pa-qq-chat`、`pa-qq-delivery` 的 WorkingDirectory 均为 `/opt/pa-core-releases/5075318f299cf4c11d2a69ca24deba32e30225aa`，四核心单元（含 `pa-qq`）全部 active，`pa-qq` 可看到 owner/chat 两个 Unix socket，当前 QQ 网关日志确认 `QQ gateway connected`。六个单文件热修 drop-in 已移除，历史 fixture 失败单元为 not-found，误建 `ledger.sqlite?mode=ro` 不存在；保留 `/var/lib/pa-*` 数据、凭证、绑定、定时器及 owner-agent/project-goal/review-store 三个非本轮清理 drop-in。未向 QQ 发送任何测试消息。
+
+### 里程碑 2：按需加载 Agent Skills（12 月 4 日，北京时间）
+
+`dabf40f` 已把常驻提示瘦身为核心职责、授权边界、事实/出处纪律和按需 Skill 指引；新增 `memory-and-profile`、`reminders-and-schedules`、`brief-and-offers`、`knowledge-and-search`、`resets-and-subtitles`、`file-delivery-and-workspace`、`project-goal-and-ops` 七份 `agent/skills/<名称>/SKILL.md`。`agent_runtime` 启动原生会话时只注入 Skill 名称、触发条件和可读绝对路径，不再注入工具 JSON 细节或 Skill 正文；命中领域后由主脑按需读取全文。七份 Skill 已列入 `deploy/stage-files.txt` 并纳入核心 manifest 必填项。专项 4 项、manifest 8 项和完整 **351 项 unittest 通过**。本次为源码与发布清单收口，生产统一切换在里程碑 5 执行；未向 QQ 发送测试消息。
