@@ -16,7 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
-from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context, memory_tool, memory_extractor, schedule_tool
+from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context, memory_tool, memory_extractor, schedule_tool, ops_broker, profile
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
 from .dialogue_policy import read_question
@@ -187,8 +187,6 @@ class Conversation:
             return json.dumps(project_context(), ensure_ascii=False)
         if name == "project-control":
             try:
-                if json.loads(text) in ({"action": "pause"}, {"action": "resume"}):
-                    return "请在本人 QQ 单聊直接发送：暂停后台任务 或 继续后台任务。"
                 return json.dumps(project_control.execute(text), ensure_ascii=False)
             except ValueError as exc:
                 return "项目控制操作未执行：" + str(exc)
@@ -271,15 +269,99 @@ class Conversation:
         if name == "profile":
             try:
                 data = json.loads(text or "{}")
-                if not isinstance(data, dict) or data.get("action", "query") != "query" or set(data) - {"action", "topic"}:
-                    raise ValueError("profile accepts only a bounded query")
-                packet = owner_context.profile_packet(self.profile_db, self.owner_scope)
-                if isinstance(data.get("topic"), str) and data["topic"]:
-                    topic = data["topic"].casefold()
-                    packet["entries"] = [row for row in packet["entries"] if topic in row["topic"].casefold()]
-                return json.dumps(packet, ensure_ascii=False)
+                if not isinstance(data, dict):
+                    raise ValueError("profile expects a JSON object")
+                action = data.get("action", "query")
+                if action == "query":
+                    if set(data) - {"action", "topic"}:
+                        raise ValueError("profile query accepts only topic")
+                    packet = owner_context.profile_packet(self.profile_db, self.owner_scope)
+                    if isinstance(data.get("topic"), str) and data["topic"]:
+                        topic = data["topic"].casefold()
+                        packet["entries"] = [row for row in packet["entries"] if topic in row["topic"].casefold()]
+                    return json.dumps(packet, ensure_ascii=False)
+                if action == "set":
+                    if set(data) - {"action", "topic", "attribute", "value", "expires"}:
+                        raise ValueError("invalid profile set fields")
+                    topic = str(data.get("topic") or "").strip()
+                    attribute = str(data.get("attribute") or "preference").strip()
+                    value = str(data.get("value") or "").strip()
+                    expires = data.get("expires")
+                    if not topic or not value or attribute not in profile.ATTRIBUTES:
+                        raise ValueError("profile set requires topic, valid attribute, and value")
+                    if expires is not None and type(expires) is not int:
+                        raise ValueError("expires must be integer unix timestamp")
+                    with closing(profile.connect(self.profile_db)) as pdb:
+                        rid = profile.record(
+                            pdb, scope=self.owner_scope, topic=topic, attribute=attribute,
+                            status="confirmed", value=value, source="本人对话设置",
+                            now=int(time.time()), expires=expires,
+                        )
+                    return json.dumps({"status": "saved", "id": rid, "topic": topic, "attribute": attribute}, ensure_ascii=False)
+                if action in ("forget", "delete"):
+                    if set(data) - {"action", "topic", "attribute", "status"}:
+                        raise ValueError("invalid profile forget fields")
+                    topic = str(data.get("topic") or "").strip()
+                    attribute = str(data.get("attribute") or "").strip()
+                    status = str(data.get("status") or "confirmed").strip()
+                    if not topic or status not in profile.STATES:
+                        raise ValueError("profile forget requires topic and valid status")
+                    if attribute and attribute not in profile.ATTRIBUTES:
+                        raise ValueError("invalid profile attribute")
+                    deleted = 0
+                    with closing(profile.connect(self.profile_db)) as pdb:
+                        attrs = (attribute,) if attribute else profile.ATTRIBUTES
+                        for attr in attrs:
+                            deleted += profile.forget(pdb, scope=self.owner_scope, key=topic, kind=f"{status}.{attr}")
+                    return json.dumps({"status": "forgotten", "deleted_versions": deleted, "topic": topic}, ensure_ascii=False)
+                raise ValueError("profile action must be query, set, forget, or delete")
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "画像操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
+        if name == "host":
+            try:
+                endpoint = os.environ.get("PA_OPS_BROKER_SOCKET", ops_broker.SOCKET)
+                return json.dumps(ops_broker.exchange_broker(endpoint, {"action": "host_health"}), ensure_ascii=False)
+            except (OSError, ValueError) as exc:
+                return "宿主机状态暂不可用：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
+        if name == "jobs":
+            try:
+                data = json.loads(text or "{}")
+                if not isinstance(data, dict):
+                    raise ValueError("jobs expects a JSON object")
+                action = data.get("action", "list")
+                endpoint = os.environ.get("PA_OPS_BROKER_SOCKET", ops_broker.SOCKET)
+                if action == "list":
+                    req = {"action": "jobs_list"}
+                elif action == "status":
+                    req = {"action": "job_status", "job_id": data.get("job_id", "")}
+                elif action in ("pause", "resume", "restart", "update_monitor_policy"):
+                    req = {"action": "job_control", "job_id": data.get("job_id", ""), "control": action, "updates": data.get("updates")}
+                elif action == "control":
+                    req = {"action": "job_control", "job_id": data.get("job_id", ""), "control": data.get("control", ""), "updates": data.get("updates")}
+                else:
+                    raise ValueError("unsupported jobs action")
+                return json.dumps(ops_broker.exchange_broker(endpoint, req), ensure_ascii=False)
+            except (OSError, ValueError) as exc:
+                return "后台任务操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
+        if name == "policy":
+            try:
+                data = json.loads(text or "{}")
+                if not isinstance(data, dict):
+                    raise ValueError("policy expects a JSON object")
+                action = data.get("action", "get")
+                endpoint = os.environ.get("PA_OPS_BROKER_SOCKET", ops_broker.SOCKET)
+                if action == "get":
+                    req = {"action": "policy_get"}
+                elif action == "set":
+                    updates = data.get("updates")
+                    if updates is None:
+                        updates = {k: v for k, v in data.items() if k != "action"}
+                    req = {"action": "policy_set", "updates": updates}
+                else:
+                    raise ValueError("policy action must be get or set")
+                return json.dumps(ops_broker.exchange_broker(endpoint, req), ensure_ascii=False)
+            except (OSError, ValueError) as exc:
+                return "动态策略操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "knowledge":
             try:
                 return json.dumps(knowledge_tool.execute_path(self.public_db, text), ensure_ascii=False)

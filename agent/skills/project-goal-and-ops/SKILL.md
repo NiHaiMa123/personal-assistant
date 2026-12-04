@@ -1,23 +1,27 @@
 ---
 name: project-goal-and-ops
-trigger: 开发 Goal、后台项目、项目进度、暂停后台、继续后台、运行状态、故障、计数、位置
-description: 读取项目状态、控制后台 Goal、查看运维计数和只读位置状态
+trigger: 开发 Goal、后台项目、项目进度、暂停后台、继续后台、宿主机、内存、磁盘、运行状态、动态策略、早报时间、静音、故障
+description: 读取宿主机健康状态、控制已注册后台任务、读写动态运行策略和只读位置状态
 ---
-# 项目 Goal 与运维
+# 项目 Goal 与动态运维
 
-## 项目状态
-- 本人说 VPS 上的 Goal、长程任务或那个项目，通常指 personal-assistant 的开发 Goal。
-- 问它现在跑得怎样时，直接按本轮项目观测里的 project 回答状态、采样时间和最近提交。waiting_permission 表示等待操作批准，running 表示运行中，idle 表示空闲。
-- 观测缺失或已经过时才用 `python3 -m assistant_cli.owner_tools progress` 刷新。没有操作详情时只说明已知状态。当前对话的工作区属于 QQ 助理，开发 Goal 有自己的工作区。
+## 宿主机实时健康（`host`）
+- 本人问 VPS 内存、Swap、硬盘、负载或核心服务状态时，调用 `host`（MCP 工具 `host` 或 `python3 -m assistant_cli.owner_tools host`）。
+- 直接依据返回的 `memory`（`mem_avail_mib` / `swap_used_mib` / `swap_total_mib`）、`disk`（`free_mib` / `used_pct`）和 `units` 回答。
 
-## 后台项目控制
-- 本人要求暂停或继续后台长程项目时，调用 `python3 -m assistant_cli.owner_tools project-control`，只发送窄 JSON：`{"action":"pause"}`、`{"action":"resume"}`；询问实时状态用 `{"action":"status"}` 或 progress。
-- `accepted` 只表示控制请求已写入监督服务，不能说已经暂停/继续；要根据之后的 state、last_control 或再次 status 如实回答。权限确认窗口不能由控制请求代替。
+## 后台任务统一控制（`jobs` / `project-control`）
+- 优先使用 `jobs` 查看与控制所有已登记的后台 Goal 与任务：
+  - 列出全部任务：`{"action":"list"}`
+  - 查询指定任务：`{"action":"status","job_id":"任务ID"}`
+  - 暂停 / 恢复 / 重启：`{"action":"pause","job_id":"任务ID"}`、`{"action":"resume","job_id":"任务ID"}`、`{"action":"restart","job_id":"任务ID"}`
+  - 调整监控阈值：`{"action":"update_monitor_policy","job_id":"任务ID","updates":{"swap_fault_mib":256,"qq_grace_seconds":180}}`
+- 需要控制旧项目终端时，可直接用自然语义调用 `project-control`（`{"action":"pause"}` / `{"action":"resume"}` / `{"action":"status"}`），无需让本人复述字面口令。
 
-## 运维计数与恢复
-- 本人问运行状态、能否续跑、未知副作用或失败任务时，调用 `python3 -m assistant_cli.owner_tools ops`。
-- 只根据返回计数说明待办、知识核验、工作单、调度和投递账本状态。claimed 表示可能已有外部副作用，不能武断要求重试；unknown 回执必须核对。
-- 输出只有计数，不导出标题、请求、来源、回执或私密内容。
+## 动态运行策略（`policy`）
+- 本人自然表达修改早报时间、静音某类通知、调整快回应等待或上下文压缩策略时，调用 `policy`：
+  - 读取当前策略：`{"action":"get"}`
+  - 更新策略：`{"action":"set","updates":{"digest_time":"09:00","mute_until":{"watchers":1796400000}}}`
 
-## 手机位置
-- 本人问手机位置时，调用 `python3 -m assistant_cli.owner_tools location`；只说仍有效的两位小坐标、观察时间和过期时间。过期或撤权后如实说没有当前位置。
+## 运维计数与手机位置
+- 问队列与投递计数调用 `ops`（只输出计数，不导出私密标题或回执）。
+- 问手机位置调用 `location`；过期或撤权后如实说没有当前位置。

@@ -286,3 +286,6 @@ assistant_cli/provider_print.py
 tests/test_provider_print.py
 assistant_cli/outbound_bus.py
 tests/test_outbound_bus.py
+assistant_cli/ops_broker.py
+deploy/systemd/pa-ops-broker.service
+tests/test_ops_broker.py

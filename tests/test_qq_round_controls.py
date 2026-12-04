@@ -53,9 +53,9 @@ class QQRoundControlsTest(unittest.TestCase):
             self.assertIn("已停", c.reply(session, "后台任务状态", message_id="s1"))
             project.return_value = {"detail": "继续请求已写入。"}
             self.assertIn("继续请求", c.reply(session, "继续后台任务", message_id="r1"))
-            self.assertIn("本人 QQ 单聊", c.tool(session, "project-control", '{"action":"pause"}'))
+            self.assertIn("detail", c.tool(session, "project-control", '{"action":"pause"}'))
             exchange.assert_not_called()
-            self.assertEqual(project.call_count, 4)
+            self.assertEqual(project.call_count, 5)
 
     def test_uncertain_control_is_not_replayed(self):
         with tempfile.TemporaryDirectory() as root, patch.object(qq_chat, "exchange", side_effect=OSError) as exchange:

@@ -79,7 +79,10 @@ PROJECT_CONTROL = action_schema({"pause", "resume", "status"}, {})
 
 TOOLS = [
     ("memory", "Owner memory write/query/forget maintenance", MEMORY),
-    ("profile", "Read owner profile packet", _schema({"action": {"type": "string"}, "topic": {"type": "string"}})),
+    ("profile", "Read, set, or forget confirmed owner profile attributes", action_schema(
+        {"query", "set", "forget", "delete"},
+        {"topic": STRING, "attribute": {"type": "string", "enum": ["interest", "preference", "habit", "knowledge_boundary"]},
+         "value": STRING, "expires": INTEGER, "status": {"type": "string", "enum": ["confirmed", "candidate"]}})),
     ("reminders", "Create, list, update, or cancel reminders", REMINDERS),
     ("schedule", "Manage proactive scheduled work", SCHEDULE),
     ("brief", "Read today's published daily brief", _schema({})),
@@ -99,6 +102,17 @@ TOOLS = [
          "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, ("query",))),
     ("deliver_file", "Register a workspace file for QQ delivery", _schema(
         {"path": {"type": "string"}, "mime": {"type": "string"}, "filename": {"type": "string"}, "name": {"type": "string"}}, ("path",))),
+    ("host", "Read live VPS memory, swap, disk, load, and core service health", _schema({})),
+    ("jobs", "Inspect or control registered background jobs and monitor policy", action_schema(
+        {"list", "status", "pause", "resume", "restart", "update_monitor_policy", "control"},
+        {"job_id": STRING, "control": STRING, "updates": {"type": "object"}})),
+    ("policy", "Read or update dynamic runtime and delivery policy", action_schema(
+        {"get", "set"},
+        {"updates": {"type": "object"}, "digest_time": STRING, "mute_until": {"type": ["integer", "object"]},
+         "fast_ack_wait": {"type": "number"}, "compaction_ratio": {"type": "number"},
+         "context_window_tokens": INTEGER, "memory_budget_bytes": INTEGER,
+         "idle_timeout": INTEGER, "turn_max_limit": INTEGER,
+         "swap_fault_mib": INTEGER, "qq_grace_seconds": INTEGER})),
 ]
 ALIASES = {"project_control": "project-control", "project_message": "project-message"}
 

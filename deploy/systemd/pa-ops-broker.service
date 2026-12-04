@@ -1,0 +1,23 @@
+[Unit]
+Description=Personal assistant controlled local operations broker
+After=network.target
+
+[Service]
+User=root
+Group=pa-brain
+WorkingDirectory=@RELEASE@
+RuntimeDirectory=pa-ops-broker
+RuntimeDirectoryMode=0750
+StateDirectory=pa-ops
+StateDirectoryMode=0755
+Environment=LANG=C.UTF-8
+ExecStart=/usr/bin/python3 -B -m assistant_cli.ops_broker serve --socket /run/pa-ops-broker/ops.sock --state-dir /var/lib/pa-ops
+PrivateTmp=yes
+NoNewPrivileges=yes
+InaccessiblePaths=-/var/lib/pa-brain/.ssh -/etc/ssh -/etc/pa-qq
+UMask=0027
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

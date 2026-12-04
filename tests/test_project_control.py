@@ -69,9 +69,9 @@ class ProjectControlTests(unittest.TestCase):
             self.assertEqual(captured[0]["text"], "暂停项目")
             self.assertNotIn("agent_control", captured[0])
             self.assertFalse(list((self.root/"control-inbox").glob("*.json")))
-            denied = chat.tool(self.session, "project-control", '{"action":"pause"}')
-            self.assertIn("本人 QQ 单聊", denied)
-            self.assertFalse(list((self.root/"control-inbox").glob("*.json")))
+            via_tool = json.loads(chat.tool(self.session, "project-control", '{"action":"pause"}'))
+            self.assertEqual(via_tool["status"], "accepted")
+            self.assertTrue(list((self.root/"control-inbox").glob("*.json")))
             accepted = chat.reply(self.session, "暂停后台任务", message_id="m-direct")
             self.assertIn("暂停请求已写入", accepted)
 
