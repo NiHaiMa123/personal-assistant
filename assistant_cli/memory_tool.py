@@ -49,7 +49,7 @@ def execute(db,session,scope,raw,now=None):
         at=parse_time(data.get("at"),now) or now
         since=parse_time(data.get("since"),now)
         until=parse_time(data.get("until"),now)
-        rows=search(db,scope=scope,query=str(data.get("query",""))[:500],now=at,limit=limit,offset=offset,since=since,until=until)
+        rows=search(db,scope=scope,query=str(data.get("query",""))[:500],now=at,limit=limit,offset=offset,since=since,until=until,explicit_lookup=True)
         return {"status":"ok","scope":scope,"at":at,"offset":offset,**_records_payload(rows),**revision_state(db,scope)}
     if action=="extract":
         return extract_one(db,scope=scope,worker="qq-"+session[:12],now=now)

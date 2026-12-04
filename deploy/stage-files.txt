@@ -256,6 +256,7 @@ tests/test_knowledge_tool.py
 tests/test_location_share.py
 tests/test_location_tool.py
 tests/test_memory_ops.py
+tests/test_memory_recall_synonyms.py
 tests/test_memory_release.py
 tests/test_memory_upgrade.py
 tests/test_ops_broker.py

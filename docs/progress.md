@@ -303,3 +303,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 - **混合查询数据源分离与单次动态监控可执行隔离夹具（PA-QA-WATCH-MIXED）**：
   1. `watchers.summary_readonly()` 新增严格 `?mode=ro` 只读聚合计数（仅输出 `available`/`active`/`paused`/`total`，绝不导出订阅 URL/规则或把不可读猜为 `0`），并接入 `watcher_tool` (`action="summary"`)、`ops_tool` (`--watcher-db`)、`qq_chat` (`ops`/`host`/`jobs`)、`owner_mcp_server` 与对应 Skill，明确区分系统 systemd 单元 (`system_units`/`units`)、后台工作单 (`work_orders`) 与用户动态订阅 (`user_watchers`)；
   2. 新增可执行隔离夹具 `tests/watcher_oneshot_acceptance_fixture.py` 与专项回归 `tests/test_watcher_oneshot_acceptance_fixture.py`：仅使用临时 DB/账本/策略目录、纯合成时间戳与最多 1 次调用的 `SingleShotSender`（失败记 `unknown` 且不重发，`finally` 停用并清理全部临时订阅；明确不使用无 `sender` 的 `watch check`），未改动/部署线上服务与真实订阅表。
+
+- **QQ 新会话记忆首次近义召回修复（PA-QA-MEM-RECALL）**：
+  1. 在 `assistant_cli/memory_ops.py` 的 `_retrieval_score()` 中新增通用的实体拆解与语义属性族匹配 `_semantic_match_score()`，并在 `_LOOKUP` 补充自然追问短语，使「实体 + 近义属性词」（如测试/验收/核验、暗号/口令/密码、货架号/库位/编号、发布/上线、规范/流程、账号/账户等）可在 `context_path()` 与显式 `memory` 工具首次查询（`memory_tool.execute(..., explicit_lookup=True)`）直接命中；同时移除 `assistant_cli/__main__.py` `SCHEMA` 中已被 `memory_ops.ensure()` 废弃并清理的旧唯一索引 `memory_active`（避免存在同行 baseline+exception 时再次打开库触发 `IntegrityError`）；
+  2. 保持过程性问题与无关话题拦截（如无个人回忆线索且不含冲突属性的程序性提问不召回、低置信无实体泛化问法不命中）、作用域与有效期隔离，以及遗忘和被覆盖旧版本绝不复活；同步更新 `agent/skills/memory-and-profile/SKILL.md`，并新增覆盖多组纯合成近义问法、同名/低置信歧义、遗忘不复活与 `新对话` 生产同款入口的回归测试 `tests/test_memory_recall_synonyms.py`（未改动/部署线上服务）。

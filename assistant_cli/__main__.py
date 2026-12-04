@@ -16,8 +16,6 @@ CREATE TABLE IF NOT EXISTS memory(
  value TEXT NOT NULL, source TEXT NOT NULL, since INTEGER NOT NULL,
  superseded INTEGER, expires INTEGER
 );
-CREATE UNIQUE INDEX IF NOT EXISTS memory_active ON memory(scope,kind,key)
- WHERE superseded IS NULL;
 CREATE TABLE IF NOT EXISTS signals(
  topic TEXT NOT NULL, revision TEXT NOT NULL, stage TEXT NOT NULL,
  summary TEXT NOT NULL, source TEXT NOT NULL, observed INTEGER NOT NULL,

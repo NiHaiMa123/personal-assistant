@@ -248,12 +248,155 @@ def _availability_overlap(query, hay):
 
 
 _TIME_ASK=re.compile(r"什么时候|啥时候|何时|几时|几点|哪天|周几|何日")
-_LOOKUP=re.compile(r"我的|我(?:的|之前|上次|平时|一般|通常|以前|保存|记下|设定|定的)|你(?:记[得住]|之前记)|(?:查|找|看|翻|按|照)(?:一下)?(?:我|已|之前|保存|记录|记忆)|已保存|存过|记过|保存的|记录的|是多少|是什么|在哪(?:里)?")
+_LOOKUP=re.compile(
+    r"我的|我(?:的|之前|上次|平时|一般|通常|以前|保存|记下|设置|设定|定的)"
+    r"|你(?:记[得住]|之前记)|(?:查|找|看|翻|按|照)(?:一下)?(?:我|已|之前|保存|记录|记忆)"
+    r"|(?:之前|以前|上次|先前|早先|刚才)(?:存|记|留|说|设|写|发)(?:过|下|好)?的?"
+    r"|存下的?|记下的?|留下的?|设定的?|设置的?|已保存|存过|记过|保存的|记录的"
+    r"|是多少|是什么|是啥|叫什么|叫啥|在哪(?:里)?"
+)
+_PERSONAL_RECALL=re.compile(
+    r"我的|我(?:之前|以前|上次|平时|一般|通常|保存|记下|设置|设定|定的|存|记)"
+    r"|你(?:记[得住]|之前记)|(?:查|找|看|翻)(?:一下)?(?:我|已|之前|保存|记录|记忆)"
+    r"|(?:之前|以前|上次|先前|早先|刚才)(?:存|记|留|说|设|写|发)(?:过|下|好)?的?"
+    r"|已保存|存过|记过|存下的?|记下的?|留下的?"
+)
 _PROCEDURE=re.compile(r"怎么|如何|怎样|怎么办|步骤|教程|什么时候|啥时候|何时|几时|几点|哪天|周几|会不会|会下|会有")
 _AVAILABILITY=re.compile(r"适合(?:约|安排)?(?:谈|讨论|开会|会面)|(?:约|安排|腾出|空出).{0,6}(?:讨论|会议|开会|会面|时间)|(?:有|没)时间|我.{0,10}(?:能|要|想).{0,5}(?:约|安排)")
 _BRIEF_TERMS=r"晨报|早报|日报|简报|brief"
 
-def _retrieval_score(query,row):
+_FACET_GROUPS = (
+    ("passcode", ("暗号", "口令", "密码", "密钥", "密语", "口诀", "密令", "pin")),
+    ("identifier", ("货架号", "编号", "代号", "工号", "库位", "单号", "编码", "序号", "id", "code", "key", "token")),
+    ("verify", ("测试", "验收", "核验", "联调", "预演", "校验", "验证", "演练", "试验", "试跑")),
+    ("prod_env", ("生产", "正式", "线上", "现网", "主网", "prod")),
+    ("preference", ("偏好", "喜好", "口味", "习惯", "风格", "常用", "默认")),
+    ("schedule", ("时间", "几点", "周几", "哪天", "安排", "日程", "排期", "档期", "频率", "周期", "例会", "周会")),
+    ("rule", ("规范", "规则", "约定", "要求", "标准", "口径", "原则", "准则", "流程")),
+    ("release", ("发布", "上线", "发版", "部署")),
+    ("location", ("地址", "位置", "地点", "在哪", "去处", "坐标", "房间", "楼层")),
+    ("account", ("账户名", "用户名", "登录名", "账号", "账户", "邮箱", "account", "user")),
+    ("writing", ("写作", "创作", "文稿", "写东西")),
+    ("cleaning", ("整理", "打扫", "清洁", "家务", "阳台", "大扫除")),
+    ("exercise", ("运动", "锻炼", "羽毛球", "跑步")),
+    ("reading", ("读书", "阅读", "看书")),
+    ("brief", ("晨报", "早报", "日报", "简报", "brief")),
+)
+
+
+def _facet_pattern(term):
+    if term.isascii():
+        return re.compile(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])")
+    return re.compile(re.escape(term))
+
+
+_FACET_PATTERNS = tuple(
+    (facet, _facet_pattern(term), term)
+    for facet, terms in _FACET_GROUPS
+    for term in sorted(terms, key=len, reverse=True)
+)
+_FACET_STRIP_PATTERNS = tuple(
+    item[1]
+    for item in sorted(_FACET_PATTERNS, key=lambda entry: len(entry[2]), reverse=True)
+)
+_RECALL_WRAPPER = re.compile(
+    "|".join(
+        sorted(
+            (
+                "请问一下", "帮我查一下", "帮你查一下", "你帮我查", "你还记得", "我记得", "你记得",
+                "我想问一下", "我想知道", "告诉我", "请问", "帮我", "查一下", "查查", "找一下",
+                "找找", "看一下", "翻一下", "之前存的", "以前存的", "上次存的", "之前记的",
+                "以前记的", "上次记的", "之前说的", "以前说的", "之前留的", "之前设的",
+                "之前定好的", "先前", "早先", "以前", "之前", "上次", "刚才", "存过的", "记过的",
+                "存下的", "记下的", "留下的", "保存的", "记录的", "设定的", "设置的", "定好的",
+                "叫什么名字", "是什么来着", "什么来着", "叫什么", "是多少", "是什么", "什么是",
+                "怎么说", "是啥", "叫啥", "啥来着", "来着", "那个", "这个", "那条", "这条",
+                "那份", "这份", "某个", "哪个", "我的", "我们的", "平时", "一般", "通常",
+                "一下", "存过", "记过", "存下", "记下", "留下", "存的", "记的", "留的",
+                "说的", "设的", "定的", "问下", "吧", "呢", "吗", "啊",
+            ),
+            key=len,
+            reverse=True,
+        )
+    )
+)
+
+
+def _decompose_terms(text, *, strip_wrappers=False):
+    lowered = re.sub(r"[^\w\u4e00-\u9fff]+", " ", (text or "").casefold())
+    facets = {facet for facet, pattern, _ in _FACET_PATTERNS if pattern.search(lowered)}
+    residual = lowered
+    if strip_wrappers:
+        residual = _RECALL_WRAPPER.sub(" ", residual)
+    for pattern in _FACET_STRIP_PATTERNS:
+        residual = pattern.sub(" ", residual)
+    if strip_wrappers:
+        residual = _RECALL_WRAPPER.sub(" ", residual)
+    residual = re.sub(r"\b的\b", " ", residual)
+    tokens = []
+    for chunk in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]+", residual):
+        if len(chunk) >= 2 and re.fullmatch(r"[\u4e00-\u9fff]+", chunk):
+            chunk = chunk.strip("的")
+        if len(chunk) >= 2:
+            tokens.append(chunk)
+    return tokens, "".join(tokens), facets
+
+
+def _semantic_match_score(raw, row, *, explicit, procedural, temporal_key, explicit_lookup):
+    """Score entity + semantic-facet alignment while guarding unrelated/procedural queries."""
+    if temporal_key:
+        return 0
+    if procedural and not explicit and not explicit_lookup:
+        return 0
+    q_entities, q_residual, q_facets = _decompose_terms(raw, strip_wrappers=True)
+    k_entities, k_residual, k_facets = _decompose_terms(row["key"])
+    _, _, v_facets = _decompose_terms(row["value"])
+    h_facets = k_facets | v_facets
+    shared_k_facets = q_facets & k_facets
+    shared_h_facets = q_facets & h_facets
+
+    if q_facets and k_facets and not shared_h_facets:
+        return 0
+
+    entity_strength = 0
+    exact_entity = False
+    if k_entities:
+        if all(ke in q_residual for ke in k_entities):
+            entity_strength = 2
+            exact_entity = q_residual == k_residual
+        elif any(qe in k_residual for qe in q_entities):
+            entity_strength = 1
+    elif (explicit or explicit_lookup) and shared_h_facets and q_entities:
+        value_compact = _compact_text(row["value"])
+        if any(qe in value_compact for qe in q_entities):
+            entity_strength = 1
+
+    if entity_strength and shared_h_facets:
+        if procedural and not explicit and not explicit_lookup:
+            return 0
+        if entity_strength == 2 and exact_entity:
+            base = 74
+        elif entity_strength == 2:
+            base = 64
+        else:
+            base = 58
+        bonus = 12 * min(2, len(shared_k_facets)) if shared_k_facets else 6
+        return base + bonus
+
+    personal_cue = bool(_PERSONAL_RECALL.search(raw))
+    if entity_strength and not q_facets:
+        if explicit_lookup and len(q_residual) >= 2 and (q_residual in k_residual or k_residual in q_residual):
+            return 76 if exact_entity else 64
+        if personal_cue and not procedural and exact_entity:
+            return 68
+
+    if not k_entities and not q_entities and len(shared_k_facets) >= 2 and (personal_cue or explicit_lookup):
+        return 78
+
+    return 0
+
+
+def _retrieval_score(query,row,*,explicit_lookup=False):
     raw=query or ""
     compact=_compact_text(raw)
     questionless=_questionless(raw)
@@ -273,11 +416,11 @@ def _retrieval_score(query,row):
     if len(key)>=2 and (key in compact or key in questionless):
         # Keep precise stored procedures, but mentioning a bare noun or weekday
         # in a different question is not sufficient evidence of recall intent.
-        if ((len(key)>=4 and not temporal_key) or explicit or key==questionless or
+        if ((len(key)>=4 and not temporal_key) or explicit or explicit_lookup or key==questionless or
             (not procedural and not temporal_key and len(questionless)-len(key)<=1)):
             direct=120
     if not direct and len(key_core)>=2 and key_core in questionless:
-        if key_core==questionless or explicit or (key_core!=key and time_question):
+        if key_core==questionless or explicit or explicit_lookup or (key_core!=key and time_question):
             direct=105
     if len(value)>=2 and (value in compact or value in questionless):
         direct=max(direct,100)
@@ -287,6 +430,15 @@ def _retrieval_score(query,row):
             direct=35+min(15,overlap)
     if direct:
         return direct+(10 if concept else 0)
+    semantic=_semantic_match_score(
+        raw, row,
+        explicit=explicit,
+        procedural=procedural,
+        temporal_key=temporal_key,
+        explicit_lookup=explicit_lookup,
+    )
+    if semantic:
+        return semantic
     if concept and ((time_question and bool(re.search(_BRIEF_TERMS,compact) and re.search(_BRIEF_TERMS,hay)))
                     or (row["kind"] in ("preference","habit") and (time_question or availability or not procedural))):
         return 60+(10 if _time_overlap(raw,row["key"]+" "+row["value"]) else 0)
@@ -298,7 +450,7 @@ def _retrieval_score(query,row):
     return 0
 
 
-def search(db,*,scope,query,now,limit=8,offset=0,since=None,until=None):
+def search(db,*,scope,query,now,limit=8,offset=0,since=None,until=None,explicit_lookup=False):
     rows=db.execute("""SELECT * FROM memory WHERE scope=? AND since<=? AND (superseded IS NULL OR superseded>?)
         AND (expires IS NULL OR expires>?)""",(scope,now,now,now)).fetchall()
     rows=effective_rows(rows,now)
@@ -308,7 +460,7 @@ def search(db,*,scope,query,now,limit=8,offset=0,since=None,until=None):
             continue
         if until is not None and row["since"] > int(until):
             continue
-        score=_retrieval_score(query,row) if (query or "").strip() else 10
+        score=_retrieval_score(query,row,explicit_lookup=explicit_lookup) if (query or "").strip() else 10
         if score:
             ranked.append((score,row["since"],row["id"],row))
     ranked.sort(reverse=True)
