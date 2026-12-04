@@ -83,15 +83,12 @@ def public_reply(db, product, selection, offline):
     return answer
 
 
-def request(session, text, endpoint=SOCKET, *, images=None, message_id=None):
-    if not isinstance(message_id, str) or not 1 <= len(message_id) <= 256:
-        raise ValueError("QQ message id required")
-    data = {"session": session, "text": text, "message_id": message_id}
-    if images:
-        data["images"] = images
-    reply = exchange(endpoint, data, timeout=115 if images else 65)
+def wait_pending(session, pending_turn, endpoint=SOCKET):
+    """Wait for one durable turn through read-only polls; never resubmit the message."""
+    if type(pending_turn) is not int:
+        raise ValueError("pending turn must be an integer")
+    reply = {"pending_turn": pending_turn}
     while isinstance(reply, dict) and type(reply.get("pending_turn")) is int:
-        # A poll is read-only. Never resubmit a message after an ambiguous result.
         poll = {"session": session, "pending_turn": reply["pending_turn"]}
         for attempt in range(4):
             try:
@@ -101,6 +98,24 @@ def request(session, text, endpoint=SOCKET, *, images=None, message_id=None):
                 if attempt == 3:
                     raise
                 time.sleep(1 + attempt)
+    return reply
+
+
+def request(session, text, endpoint=SOCKET, *, images=None, message_id=None, defer_pending=False, pending_callback=None):
+    if not isinstance(message_id, str) or not 1 <= len(message_id) <= 256:
+        raise ValueError("QQ message id required")
+    data = {"session": session, "text": text, "message_id": message_id}
+    if images:
+        data["images"] = images
+    reply = exchange(endpoint, data, timeout=115 if images else 65)
+    if isinstance(reply, dict) and type(reply.get("pending_turn")) is int:
+        reply = dict(reply)
+        reply["session"] = session
+        if defer_pending or pending_callback is not None:
+            if pending_callback is not None:
+                pending_callback(reply)
+            return reply
+        return wait_pending(session, reply["pending_turn"], endpoint)
     return reply
 
 

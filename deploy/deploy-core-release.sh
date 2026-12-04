@@ -219,7 +219,7 @@ sed -e "s|@RELEASE@|$release|g" \
 sudo -n systemd-analyze verify "$tmp/rendered/pa-owner-agent.service" \
     "$tmp/rendered/pa-qq-chat.service" "$tmp/rendered/pa-qq-delivery.service"
 python3 "$tmp/source/deploy/prepare_qq_entry.py" "$entry" "$release" "$tmp/entry.py" \
-    --chat --images --profile
+    --chat --images --profile --fast-ack
 
 if sudo -n test -e "$stray"; then
     if ! sudo -n test -f "$stray" || sudo -n test -s "$stray"; then
@@ -258,7 +258,7 @@ would update units:
   pa-owner-agent.service  WorkingDirectory=$release
   pa-qq-chat.service      WorkingDirectory=$release
   pa-qq-delivery.service  WorkingDirectory=$release
-would rewrite only the owner hook in /opt/personal-assistant/qq-bot.py
+would rewrite the owner hook in /opt/personal-assistant/qq-bot.py for two-stage fast-ack delivery
 would remove temporary drop-ins:
 $(printf '  %s\n' "${dropins[@]}")
 would remove the zero-byte stray ledger path if present and reset the stale failed fixture unit

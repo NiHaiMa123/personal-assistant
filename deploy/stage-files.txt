@@ -55,6 +55,7 @@ assistant_cli/public_highlight.py
 assistant_cli/queue_recovery.py
 assistant_cli/qq_memory.py
 assistant_cli/qq_chat.py
+assistant_cli/qq_two_stage.py
 assistant_cli/qq_images.py
 assistant_cli/session_ledger.py
 assistant_cli/qq_delivery.py
@@ -162,6 +163,7 @@ docs/task-followups.md
 tests/test_backup.py
 tests/test_authorized_knowledge_echo.py
 tests/test_agent_runtime.py
+tests/test_fast_ack.py
 tests/test_qq_slow_reply.py
 tests/test_caption_review.py
 tests/test_bilibili_subtitles.py

@@ -4,6 +4,7 @@ Behaviors driven by prompt text:
   TOKEN:<value>     write token.txt containing the value, answer "token stored"
   RECALL            answer with the content of token.txt in the session workspace or "unknown"
   SLOW              emit "working" then hang until cancelled, answering nothing more
+  DELAY:<secs>:<answer> wait secs, then answer <answer>
   CREATE:<name>:<content>   write the file, answer "created <name>"
   VIEW:<name>       answer "content of <name>: <actual file content>"
   JSON:<json>       answer exactly the given text
@@ -95,7 +96,19 @@ def run_prompt(prompt_id, params):
             if entry["cancelled"]:
                 finish_cancelled()
                 return
-            if "只输出一个 JSON 对象" in text:
+            delayed_matches = re.findall(r"DELAY:([0-9.]+):([^\n]+)", text)
+            delayed = delayed_matches[-1] if delayed_matches else None
+            if delayed:
+                import time
+                delay = min(10.0, float(delayed[0]))
+                end = time.monotonic() + delay
+                while time.monotonic() < end:
+                    if entry["cancelled"]:
+                        finish_cancelled()
+                        return
+                    time.sleep(0.02)
+                answer(session_id, prompt_id, delayed[1].strip())
+            elif "只输出一个 JSON 对象" in text:
                 import re as re_mod
                 match = re_mod.search(r"新消息：(.*?)\n", text)
                 msg = match.group(1) if match else ""

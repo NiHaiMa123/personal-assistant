@@ -40,7 +40,7 @@ class MemoryReplies:
     """Claim each inbound request once, even if a send has an ambiguous result."""
 
     def __init__(self, memory_path, receipt_path, *, scope, dialogue_session=None, knowledge_path=None, profile_path=None,
-                 chat_socket=None, dev_socket=None, task_path=None):
+                 chat_socket=None, dev_socket=None, task_path=None, defer_pending=False):
         memory_path, receipt_path = Path(memory_path), Path(receipt_path)
         knowledge_path = Path(knowledge_path) if knowledge_path is not None else None
         profile_path = Path(profile_path) if profile_path is not None else None
@@ -51,6 +51,7 @@ class MemoryReplies:
         self.chat_socket = chat_socket
         self.dev_socket = dev_socket
         self.task_path = Path(task_path) if task_path is not None else None
+        self.defer_pending = bool(defer_pending)
         if profile_path is not None:
             if not self.session:
                 raise ValueError("profile commands require a dialogue session")
@@ -97,13 +98,17 @@ class MemoryReplies:
             self._mark_inbound(mid, "failed", now)
             return "这张图片暂时没能送到主脑，请重新发送。"
         try:
-            answer = request(self._session_key(owner), text, self.chat_socket, images=payload, message_id=mid)
+            options = {"defer_pending": True} if self.defer_pending else {}
+            answer = request(self._session_key(owner), text, self.chat_socket, images=payload, message_id=mid, **options)
         except (ValueError, OSError):
             # The submission result is unknown.  The durable message ID lets a
             # replayed gateway event attach to the same runtime turn instead of
             # starting a second one.
             self._mark_inbound(mid, "failed", now)
             return OFFLINE
+        # The runtime turn is durable once accepted.  In two-stage mode the QQ
+        # entry owns the asynchronous final delivery; a replay must not create
+        # a second acknowledgement or a second waiter for the same inbound ID.
         self._mark_inbound(mid, "answered", now)
         return answer
 

@@ -21,7 +21,7 @@ class SlowReplyTests(unittest.TestCase):
             install(self, state)
             with (socketserver.ThreadingUnixStreamServer(str(state/"native"), agent_runtime.Handler) as native,
                   socketserver.ThreadingUnixStreamServer(str(state/"chat"), qq_chat.Handler) as chat,
-                  patch.object(agent_runtime, "INITIAL_WAIT", 0),
+                  patch.object(agent_runtime, "FAST_ACK_WAIT", 0),
                   patch.object(runtime, "wait_for_turn", wraps=runtime.wait_for_turn) as poll):
                 native.runtime = runtime
                 chat.conversation = qq_chat.Conversation("/unused", state/"public.sqlite")

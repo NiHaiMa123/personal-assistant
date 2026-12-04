@@ -31,10 +31,43 @@ from .provider_print import PrintProviderClient
 ROOT = Path(__file__).resolve().parents[1]
 SOCKET = "/run/pa-owner-agent/agent.sock"
 INITIAL_WAIT = 37
+FAST_ACK_WAIT = 6.0
 TURN_LIMIT = 900
 MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
 CLASSIFY_KINDS = {"supplement", "question", "new_task", "unclear"}
 SKILL_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+
+
+def fast_ack_wait():
+    try:
+        return max(0.0, min(20.0, float(os.environ.get("PA_FAST_ACK_WAIT", FAST_ACK_WAIT))))
+    except (TypeError, ValueError):
+        return FAST_ACK_WAIT
+
+
+def immediate_control_text(message):
+    return (message or "").strip() in {"/stop", "暂停助手", "继续助手", "取消助手",
+                                      "后台任务状态", "暂停后台任务", "继续后台任务"}
+
+
+def make_ack(message, has_images=False):
+    """One short content-aware acknowledgement; never a completion or a second answer."""
+    text = " ".join((message or "").split())
+    if immediate_control_text(text):
+        return None
+    if has_images:
+        if re.search(r"裁|修|抠|去水印|处理|改图", text):
+            return "我先看图处理，弄好发你。"
+        return "我先把图看清楚，看完告诉你。"
+    if re.search(r"查|搜|资料|文档|链接|网页|版本|公告", text):
+        return "我去查这个，查到就回你。"
+    if re.search(r"文件|整理|总结|摘要|表格|文档|归档", text):
+        return "我先整理这份材料，好了发你。"
+    if re.search(r"日程|提醒|待办|安排|日历|时间|会议|约", text):
+        return "我先核对时间安排，确认好回你。"
+    if re.search(r"写|改|做|生成|处理|修复|部署|实现", text):
+        return "收到，我先处理，好了回你。"
+    return "收到，我看一下，好了回你。"
 
 
 def _skill_metadata(path):
@@ -413,6 +446,10 @@ class Runtime:
             columns = {row[1] for row in db.execute("PRAGMA table_info(turn)")}
             if "message_id" not in columns:
                 db.execute("ALTER TABLE turn ADD COLUMN message_id TEXT")
+            if "ack_text" not in columns:
+                db.execute("ALTER TABLE turn ADD COLUMN ack_text TEXT")
+            if "ack_sent" not in columns:
+                db.execute("ALTER TABLE turn ADD COLUMN ack_sent INTEGER NOT NULL DEFAULT 0")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS turn_message_once
                 ON turn(session,message_id) WHERE message_id IS NOT NULL""")
             db.execute("""CREATE TABLE IF NOT EXISTS turn_image(
@@ -555,7 +592,23 @@ class Runtime:
                     ident = existing["id"]
         self.wake.set()
         self.side_wake.set()
-        return self.wait_for_turn(session, ident, 90 if decoded else INITIAL_WAIT)
+        first = self.wait_for_turn(session, ident, fast_ack_wait())
+        if isinstance(first, dict) and type(first.get("pending_turn")) is int:
+            ack = self.claim_ack(session, ident, message, bool(decoded))
+            if ack:
+                first["ack"] = ack
+        return first
+
+    def claim_ack(self, session, ident, message, has_images=False):
+        """Persistently claim the one fast acknowledgement for this durable turn."""
+        ack = make_ack(message, has_images)
+        if not ack:
+            return None
+        with closing(self.db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            claimed = db.execute("""UPDATE turn SET ack_sent=1,ack_text=?
+                WHERE id=? AND session=? AND ack_sent=0""", (ack, ident, session)).rowcount == 1
+        return ack if claimed else None
 
     def wait_for_turn(self, session, ident, seconds=20):
         """Read the same submitted turn across short-lived socket requests."""
