@@ -23,7 +23,7 @@ import time
 import tomllib
 from uuid import uuid4
 
-from . import qq_images, qq_public_subtitles, session_ledger
+from . import qq_images, qq_public_subtitles, session_ledger, task_process
 from .dev_session import AcpClient, AcpError, redact
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -449,6 +449,11 @@ class Runtime:
                 native.shutdown()
             except Exception:
                 pass
+        try:
+            with closing(self.process_db()) as db:
+                task_process.reap_all(db)
+        except (OSError, sqlite3.Error):
+            pass
 
     def db(self):
         db = sqlite3.connect(self.state / "turns.sqlite", timeout=5)
@@ -460,6 +465,9 @@ class Runtime:
     def ledger(self):
         db = session_ledger.connect(self.ledger_path)
         return db
+
+    def process_db(self):
+        return task_process.connect(self.state / "task-processes.sqlite")
 
     def workspace(self, session):
         workspace = self.state / "workspaces" / session
@@ -565,6 +573,11 @@ class Runtime:
                         (SELECT id FROM turn WHERE state='done' AND created<?)""", (int(time.time()) - 1800,))
                     db.execute("DELETE FROM session_note WHERE created<?", (int(time.time()) - 3 * 86400,))
                     last_cleanup = time.monotonic()
+                    try:
+                        with closing(self.process_db()) as process_db:
+                            task_process.reap_expired(process_db)
+                    except (OSError, sqlite3.Error):
+                        pass
                 row = db.execute("SELECT * FROM turn WHERE state='queued' ORDER BY id LIMIT 1").fetchone()
                 if row:
                     db.execute("UPDATE turn SET state='working' WHERE id=?", (row["id"],))
@@ -664,6 +677,11 @@ class Runtime:
         finally:
             native.steps_sink = None
             native.on_prompt_finish = None
+            try:
+                with closing(self.process_db()) as process_db:
+                    task_process.reap_task(process_db, task_id)
+            except (OSError, sqlite3.Error):
+                pass
             with self.control_lock:
                 self.current.pop(session, None)
 
@@ -846,6 +864,11 @@ class Runtime:
                 if task is not None:
                     session_ledger.close_task(ledger, task["id"], "stopping", now)
                     session_ledger.cancel_task_deliveries(ledger, task["id"], now)
+                    try:
+                        with closing(self.process_db()) as process_db:
+                            task_process.reap_task(process_db, task["id"], reason="cancelled", now=now)
+                    except (OSError, sqlite3.Error):
+                        pass
         if not entry:
             if action == "cancel":
                 return "当前没有正在执行的助手轮次；已进入外部系统的动作会按账本核对，不会自动重做。"

@@ -239,3 +239,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 ### 里程碑 3：自然语言调度引擎（12 月 4 日，北京时间）
 
 新增 SQLite 调度状态机、owner-facing `schedule` 工具和 `pa-owner-schedule` oneshot/timer 模板。支持 once/daily/weekly 及受限五字段 cron（数字、星号、逗号、区间、步长），所有 wall time 按 Asia/Shanghai 解释并持久化；每次运行以 `(schedule_id,revision,due_ts)` 原子领取，编辑/取消递增 revision 并使旧领取失效，租约到期可按同一稳定三元组回收，停机漏跑只合并为最新一次，单 schedule 每小时运行次数超限则进入一小时节流。调度创建的自动化会话带固定 runtime session，禁止嵌套再创建调度；任务文本明确禁止主动 QQ 和已读回执推断，owner-c2c 通知只在用户显式要求时注入单独 sender，平台接受不等同手机送达。专项覆盖创建/编辑/取消、并发原子键、漏跑合并、租约恢复、限流、干跑无领取、假 owner-agent socket、防循环和 systemd 形状；完整 **365 项 unittest 通过**，systemd-analyze verify 通过，隔离干跑无 claim、无 socket、无 QQ 发送。本次仍未启用生产调度 timer，统一切换在里程碑 5 执行；未向 QQ 发送测试消息。
+
+### 里程碑 4：工作区后台进程与无头浏览器（12 月 4 日，北京时间）
+
+新增 `task_process` 任务级后台进程登记器：launcher 用 `posix_spawnp(..., setsid=True)` 建立独立进程组，SQLite 记录任务、PGID、命令、日志与到期时间；任务结束、取消、超时或服务停止时按整个进程组先 `SIGTERM` 后 `SIGKILL` 回收，并忽略僵尸造成的假存活。owner-agent runtime 在任务收尾、cancel、每分钟过期检查及 close 路径接入回收。VPS 已安装 `playwright==1.49.1` 到 `/opt/pa-browser-venv`，匹配 Chromium 131.0.6778.33/headless shell 在 `/opt/ms-playwright`，所需系统库已补齐；`workspace_browser` 以 flock 单实例、1–15 秒页面超时和 20 秒总墙钟限制运行，启动参数包含 `--disable-dev-shm-usage`、禁用扩展/后台联网及 renderer 限制。它只接受公网 80/443 HTTP(S) 或工作区内 HTML，拒绝 localhost、内网/保留地址、凭据和非标准端口，抽取标题/正文并把 PNG 与 JSON 抽取文件保存在当前工作区；测试仅在显式 `PA_BROWSER_ALLOW_PRIVATE=1` 下使用隔离本地 HTTP。专项覆盖进程组回收、超时、CLI 登记、runtime close、本地 HTML/HTTP PNG、SSRF 与单实例锁；完整 **374 项 unittest 通过**。本次仍是候选源码和主机浏览器依赖准备，生产统一切换在里程碑 5 执行；未向 QQ 发送测试消息。

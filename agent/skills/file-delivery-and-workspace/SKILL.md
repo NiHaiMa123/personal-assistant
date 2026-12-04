@@ -17,5 +17,7 @@ description: 使用持久工作区、保存产物并登记 QQ 文件交付
 - 文件超过 5 MiB 或类型不支持时如实说明限制。
 
 ## 后台进程与浏览器
-- 如果本版本提供任务后台进程或无头浏览器工具，只能用于当前任务，必须遵守超时、实例上限和内网/SSRF 防护。
+- 后台命令必须登记到当前任务：`python3 -m assistant_cli.task_process --task <当前任务编号> --timeout <秒> --log <工作区日志> -- <命令...>`。只能用于当前任务，最长 1800 秒；任务结束、取消或服务停止时会按进程组先 TERM 后 KILL 回收，不要绕过登记器直接留后台进程。
+- 读取网页或本地 HTML 截图时使用：`python3 -m assistant_cli.workspace_browser <URL或工作区内HTML> --workspace "$PWD" --output <短名称>`。工具只取标题、正文抽取和 PNG；一次只允许一个浏览器实例，有严格超时和 `--disable-dev-shm-usage`，输出文件留在当前工作区，可再按文件交付流程登记。
+- 浏览器仅允许公网 HTTP/HTTPS 或工作区内 HTML；不得访问 localhost、内网、云元数据、非标准端口或带凭据 URL。平台接受或截图生成不代表本人已收到。
 - 任务停止或结束时不要留下无关后台进程。

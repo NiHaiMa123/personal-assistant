@@ -271,3 +271,8 @@ deploy/systemd/pa-owner-schedule.timer
 tests/test_schedules.py
 tests/test_schedule_runner.py
 tests/test_schedule_integration.py
+assistant_cli/task_process.py
+assistant_cli/workspace_browser.py
+tests/test_task_process.py
+tests/test_workspace_browser.py
+tests/test_runtime_process_cleanup.py
