@@ -45,11 +45,30 @@ class UnixEcho:
 
 
 def read_mcp_message(proc):
+    first = proc.stdout.readline()
+    if not first:
+        raise AssertionError("MCP server exited")
+    if first.lstrip().startswith(b"{"):
+        return json.loads(first.decode("utf-8"))
+    headers = {}
+    line = first
+    while line not in (b"\r\n", b"\n"):
+        if not line:
+            raise AssertionError("MCP server exited")
+        key, value = line.decode().split(":", 1)
+        headers[key.lower()] = value.strip()
+        line = proc.stdout.readline()
+    return json.loads(proc.stdout.read(int(headers["content-length"])))
+
+
+def read_framed_mcp_message(proc):
     headers = {}
     while True:
         line = proc.stdout.readline()
-        if not line: raise AssertionError("MCP server exited")
-        if line in (b"\r\n", b"\n"): break
+        if not line:
+            raise AssertionError("MCP server exited")
+        if line in (b"\r\n", b"\n"):
+            break
         key, value = line.decode().split(":", 1)
         headers[key.lower()] = value.strip()
     return json.loads(proc.stdout.read(int(headers["content-length"])))
@@ -138,6 +157,23 @@ class OwnerMcpTests(unittest.TestCase):
             self.assertIn("[mcp_servers.pa-owner]", toml)
             self.assertIn("assistant_cli.owner_mcp_server", toml)
             self.assertEqual(codex["env"]["CODEX_HOME"], str(home / "codex-home" / "codex"))
+
+    def test_content_length_framed_requests_receive_content_length_replies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = dict(os.environ)
+            env.update(PA_OWNER_SESSION=SESSION, PA_OWNER_CHAT_SOCK=str(root / "c.sock"),
+                       PA_OWNER_AGENT_SOCK=str(root / "a.sock"), PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+            proc = subprocess.Popen([sys.executable, "-m", "assistant_cli.owner_mcp_server"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            self.addCleanup(proc.kill)
+            body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode()
+            proc.stdin.write(b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+            proc.stdin.flush()
+            init = read_framed_mcp_message(proc)
+            self.assertEqual(init["result"]["serverInfo"]["name"], "pa-owner")
+            proc.stdin.close(); proc.wait(timeout=5)
+            self.assertEqual(proc.returncode, 0)
 
 
 if __name__ == "__main__":

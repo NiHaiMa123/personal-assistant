@@ -192,7 +192,19 @@ class AcpClient:
         message = pending.message or {}
         if "error" in message:
             error = message["error"] if isinstance(message["error"], dict) else {}
-            raise AcpError(str(error.get("message") or "acp_error"), error.get("code"))
+            msg = str(error.get("message") or "acp_error")
+            data = error.get("data")
+            detail = ""
+            if isinstance(data, str):
+                detail = data
+            elif isinstance(data, dict):
+                for key in ("message", "detail", "reason", "error"):
+                    if data.get(key):
+                        detail = str(data[key])
+                        break
+            if detail:
+                msg = redact(f"{msg}: {detail}", 240)
+            raise AcpError(msg, error.get("code"))
         result = message.get("result")
         return result if isinstance(result, dict) else {}
 

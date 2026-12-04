@@ -164,6 +164,27 @@ class NativeContinuityTests(unittest.TestCase):
         runtime.control(self.session, "cancel")
         thread.join(timeout=15)
 
+    def test_acp_rate_limit_and_generic_error_do_not_return_empty_result(self):
+        runtime = self.runtime()
+        rl = runtime.submit(self.session, "ACP_ERROR_RATE_LIMIT 请用北京时间回答 PA1204-Q2", "{}")
+        self.assertIsInstance(rl, str)
+        self.assertIn("限流", rl)
+        self.assertNotIn("这轮没有返回可确认的结果", rl)
+
+        gen = runtime.submit(self.session, "ACP_ERROR_GENERIC", "{}")
+        self.assertIsInstance(gen, str)
+        self.assertIn("异常", gen)
+        self.assertNotIn("这轮没有返回可确认的结果", gen)
+
+        with runtime.ledger() as ledger:
+            states = [r["state"] for r in ledger.execute("SELECT state FROM task ORDER BY id DESC LIMIT 2").fetchall()]
+        self.assertEqual(states, ["stopped", "stopped"])
+
+    def test_empty_end_turn_without_error_keeps_empty_fallback(self):
+        runtime = self.runtime()
+        reply = runtime.submit(self.session, "EMPTY_REPLY", "{}")
+        self.assertEqual(reply, "这轮没有返回可确认的结果。")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -275,3 +275,8 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 - **第三阶段里程碑 5（2026-12-04 16:23:46 CST）**：完成全服务单提交部署收敛与架构文档更新：`deploy/deploy-core-release.sh` 统一纳入 `pa-ops-broker.service`、`pa-owner-schedule.service`、`pa-qq-task-remind.service`、`pa-qq-follow-send.service` 与四个既有核心服务，消除遗留 `qq-dialogue-91b5104` 工作目录分裂，补齐 `deploy.qq_task_remind --cutoff` 兼容与 `pa-ops-broker` 组权限（`Group=pa-qq` + `SO_PEERCRED` 仅允许 root/`pa-brain`），更新 `docs/architecture.md` 与 `tests/test_deploy_core_release.py`；运行完整 unittest 全量回归与 stage manifest 检查。
 
 - **验收阻塞修复（2026-12-04 17:41:26 CST）**：修正 `deploy/deploy-core-release.sh` 将 `readlink -f` 解析出的可执行文件路径直接替换进 `BindReadOnlyPaths=@VENDOR@:/run/pa-owner-agent/vendor` 导致主脑启动报 `NotADirectoryError` 的问题（改为裁剪 `/bin/devin` 后挂载版本根目录，并在部署验收中通过 `nsenter` 实测 `/run/pa-owner-agent/vendor/bin/devin` 可执行）；同时将 `pa-bilibili-caption-review.service` 纳入单提交发布脚本并在 VPS 启用 `pa-bilibili-caption-review.timer`。
+
+- **PA1204-Q2 验收根因修复（2026-12-04 17:57:29 CST）**：
+  1. `dev_session.AcpClient.wait()` 保留 JSON-RPC `error.data` 脱敏详情，`agent_runtime` 记录并透出限流/额度或调用异常（不再吞掉错误并误报「这轮没有返回可确认的结果。」）；
+  2. `owner_mcp_server.FramedStdio` 按请求帧格式回写（NDJSON 对应换行 JSON、`Content-Length` 对应带头帧），修复 Devin CLI 启动 stdio MCP Server `pa-owner` 120 秒握手超时；
+  3. `deploy/deploy-core-release.sh` 纳入 `pa-qq-history-review.service`（替换 `94f10d99` 旧目录，确保现网启用 `include_manual=False` 人工字幕隔离），并新增 `--no-gateway` 以支持不触碰 `pa-qq` 网关与数据库的最小可回滚发布。

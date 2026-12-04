@@ -6,7 +6,7 @@ umask 077
 usage() {
     cat >&2 <<'EOF'
 usage:
-  deploy/deploy-core-release.sh [--dry-run] [40-char-commit]
+  deploy/deploy-core-release.sh [--dry-run] [--no-gateway] [40-char-commit]
   deploy/deploy-core-release.sh [--dry-run] --rollback
 
 Deploys pa-owner-agent, pa-qq-chat, pa-qq-delivery and the pa-qq hook from one
@@ -16,11 +16,13 @@ EOF
 
 dry_run=0
 rollback=0
+no_gateway=0
 target=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run) dry_run=1 ;;
         --rollback) rollback=1 ;;
+        --no-gateway) no_gateway=1 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
         -*)
@@ -95,6 +97,7 @@ units=(
     /etc/systemd/system/pa-qq-task-remind.service
     /etc/systemd/system/pa-qq-follow-send.service
     /etc/systemd/system/pa-bilibili-caption-review.service
+    /etc/systemd/system/pa-qq-history-review.service
 )
 
 backup_key() {
@@ -121,7 +124,7 @@ backup_host() {
         sudo -n cp -a /opt/personal-assistant/qq-bot.py "$tmp/host-backup/qq-bot.py"
     fi
     {
-        for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service pa-bilibili-caption-review.service; do
+        for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service pa-bilibili-caption-review.service pa-qq-history-review.service; do
             printf '\n[%s]\n' "$unit"
             systemctl show "$unit" -p WorkingDirectory -p DropInPaths -p ActiveState -p SubState 2>/dev/null || true
         done
@@ -146,13 +149,15 @@ restore_host() {
             sudo -n install -D -m 0644 "$tmp/host-backup/dropins/$key" "$dropin" 2>/dev/null || true
         fi
     done
-    if [ -f "$tmp/host-backup/qq-bot.py" ]; then
+    if [ "$no_gateway" = 0 ] && [ -f "$tmp/host-backup/qq-bot.py" ]; then
         sudo -n install -m 0644 "$tmp/host-backup/qq-bot.py" /opt/personal-assistant/qq-bot.py 2>/dev/null || true
     fi
     sudo -n systemctl daemon-reload 2>/dev/null || true
     sudo -n systemctl reset-failed pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service 2>/dev/null || true
     sudo -n systemctl restart pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service 2>/dev/null || true
-    sudo -n systemctl restart pa-qq.service 2>/dev/null || true
+    if [ "$no_gateway" = 0 ]; then
+        sudo -n systemctl restart pa-qq.service 2>/dev/null || true
+    fi
 }
 
 cleanup() {
@@ -192,6 +197,7 @@ for required in \
     deploy/systemd/pa-qq-follow-send.service \
     deploy/systemd/pa-bilibili-caption-review.service \
     deploy/systemd/pa-bilibili-caption-review.timer \
+    deploy/systemd/pa-qq-history-review.service \
     agent/assistant.md \
     agent/brain.toml; do
     test -f "$tmp/source/$required"
@@ -240,6 +246,8 @@ sed -e "s|@RELEASE@|$release|g" \
     "$tmp/source/deploy/systemd/pa-qq-follow-send.service" > "$tmp/rendered/pa-qq-follow-send.service"
 sed -e "s|@CODE@|$release|g" \
     "$tmp/source/deploy/systemd/pa-bilibili-caption-review.service" > "$tmp/rendered/pa-bilibili-caption-review.service"
+sed -e "s|@CODE@|$release|g" \
+    "$tmp/source/deploy/systemd/pa-qq-history-review.service" > "$tmp/rendered/pa-qq-history-review.service"
 sudo -n systemd-analyze verify \
     "$tmp/rendered/pa-ops-broker.service" \
     "$tmp/rendered/pa-owner-agent.service" \
@@ -248,7 +256,8 @@ sudo -n systemd-analyze verify \
     "$tmp/rendered/pa-owner-schedule.service" \
     "$tmp/rendered/pa-qq-task-remind.service" \
     "$tmp/rendered/pa-qq-follow-send.service" \
-    "$tmp/rendered/pa-bilibili-caption-review.service"
+    "$tmp/rendered/pa-bilibili-caption-review.service" \
+    "$tmp/rendered/pa-qq-history-review.service"
 python3 "$tmp/source/deploy/prepare_qq_entry.py" "$entry" "$release" "$tmp/entry.py" \
     --chat --images --profile --fast-ack
 
@@ -294,6 +303,7 @@ would update units:
   pa-qq-task-remind.service  WorkingDirectory=$release
   pa-qq-follow-send.service          WorkingDirectory=$release
   pa-bilibili-caption-review.service  WorkingDirectory=$release
+  pa-qq-history-review.service        WorkingDirectory=$release
 would rewrite the owner hook in /opt/personal-assistant/qq-bot.py for two-stage fast-ack delivery
 would remove temporary drop-ins:
 $(printf '  %s\n' "${dropins[@]}")
@@ -308,7 +318,9 @@ backup_host
 rollback_needed=1
 
 say "stopping core services briefly for an atomic cutover"
-sudo -n systemctl stop pa-qq.service
+if [ "$no_gateway" = 0 ]; then
+    sudo -n systemctl stop pa-qq.service
+fi
 sudo -n systemctl stop pa-qq-chat.service pa-qq-delivery.service pa-owner-agent.service pa-ops-broker.service 2>/dev/null || true
 
 say "installing immutable source release"
@@ -335,6 +347,7 @@ sudo -n install -m 0644 "$tmp/rendered/pa-owner-schedule.service" /etc/systemd/s
 sudo -n install -m 0644 "$tmp/rendered/pa-qq-task-remind.service" /etc/systemd/system/pa-qq-task-remind.service
 sudo -n install -m 0644 "$tmp/rendered/pa-qq-follow-send.service" /etc/systemd/system/pa-qq-follow-send.service
 sudo -n install -m 0644 "$tmp/rendered/pa-bilibili-caption-review.service" /etc/systemd/system/pa-bilibili-caption-review.service
+sudo -n install -m 0644 "$tmp/rendered/pa-qq-history-review.service" /etc/systemd/system/pa-qq-history-review.service
 
 say "removing superseded single-file release drop-ins"
 for dropin in "${dropins[@]}"; do
@@ -380,10 +393,10 @@ say "starting owner agent"
 sudo -n systemctl start pa-owner-agent.service
 owner_ready=0
 for _ in $(seq 1 30); do
-    if sudo -n -u pa-qq test -S /run/pa-owner-agent/agent.sock
-owner_pid=$(systemctl show pa-owner-agent.service -p MainPID --value)
-[ -n "$owner_pid" ] && [ "$owner_pid" != 0 ]
-sudo -n nsenter -t "$owner_pid" -m test -x /run/pa-owner-agent/vendor/bin/devin; then
+    owner_pid=$(systemctl show pa-owner-agent.service -p MainPID --value)
+    if sudo -n -u pa-qq test -S /run/pa-owner-agent/agent.sock \
+        && [ -n "$owner_pid" ] && [ "$owner_pid" != 0 ] \
+        && sudo -n nsenter -t "$owner_pid" -m test -x /run/pa-owner-agent/vendor/bin/devin; then
         owner_ready=1
         break
     fi
@@ -395,8 +408,8 @@ say "starting QQ chat broker"
 sudo -n systemctl start pa-qq-chat.service
 chat_ready=0
 for _ in $(seq 1 30); do
-    if sudo -n -u pa-qq test -S /run/pa-qq-chat/chat.sock
-sudo -n -u pa-qq test -S /run/pa-ops-broker/ops.sock; then
+    if sudo -n -u pa-qq test -S /run/pa-qq-chat/chat.sock \
+        && sudo -n -u pa-qq test -S /run/pa-ops-broker/ops.sock; then
         chat_ready=1
         break
     fi
@@ -408,28 +421,32 @@ say "starting QQ delivery transport"
 sudo -n systemctl start pa-qq-delivery.service
 systemctl is-active --quiet pa-qq-delivery.service
 
-say "installing QQ hook from the same commit"
-sudo -n install -o root -g root -m 0644 "$tmp/entry.py" "$release/entry.next"
-sudo -n mv -T -- "$release/entry.next" "$entry"
-sudo -n systemctl restart pa-qq.service
-invocation=$(systemctl show pa-qq.service -p InvocationID --value)
-connected=0
-for _ in $(seq 1 30); do
-    if systemctl is-active --quiet pa-qq.service \
-        && sudo -n journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager 2>/dev/null \
-            | grep -Fxq 'QQ gateway connected'; then
-        connected=1
-        break
-    fi
-    sleep 1
-done
-[ "$connected" = 1 ]
+if [ "$no_gateway" = 0 ]; then
+    say "installing QQ hook from the same commit"
+    sudo -n install -o root -g root -m 0644 "$tmp/entry.py" "$release/entry.next"
+    sudo -n mv -T -- "$release/entry.next" "$entry"
+    sudo -n systemctl restart pa-qq.service
+    invocation=$(systemctl show pa-qq.service -p InvocationID --value)
+    connected=0
+    for _ in $(seq 1 30); do
+        if systemctl is-active --quiet pa-qq.service \
+            && sudo -n journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager 2>/dev/null \
+                | grep -Fxq 'QQ gateway connected'; then
+            connected=1
+            break
+        fi
+        sleep 1
+    done
+    [ "$connected" = 1 ]
+else
+    say "skipping QQ gateway hook/restart (--no-gateway)"
+fi
 
 say "verifying unified production shape"
 for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service; do
     systemctl is-active --quiet "$unit"
 done
-for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service pa-bilibili-caption-review.service; do
+for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service pa-bilibili-caption-review.service pa-qq-history-review.service; do
     actual=$(systemctl show "$unit" -p WorkingDirectory --value)
     [ "$actual" = "$release" ]
 done

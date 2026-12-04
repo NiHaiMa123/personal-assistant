@@ -198,15 +198,18 @@ class FramedStdio:
     def __init__(self, stdin, stdout):
         self.stdin = stdin
         self.stdout = stdout
+        self.ndjson = False
 
     def read(self):
         first = self.stdin.readline()
         if not first:
             return None
         if first.startswith(b"{"):
+            self.ndjson = True
             if len(first) > MAX_FRAME:
                 raise ValueError("oversize frame")
             return json.loads(first.decode("utf-8"))
+        self.ndjson = False
         headers = {}
         line = first
         while line not in (b"\r\n", b"\n", b""):
@@ -222,7 +225,10 @@ class FramedStdio:
 
     def write(self, obj):
         body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
-        self.stdout.write(b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        if self.ndjson:
+            self.stdout.write(body + b"\n")
+        else:
+            self.stdout.write(b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
         self.stdout.flush()
 
 

@@ -87,6 +87,8 @@ class CoreReleaseScriptShapeTests(unittest.TestCase):
             "vendor=${vendor_bin%/bin/devin}",
             'test -x "$vendor/bin/devin"',
             "/run/pa-owner-agent/vendor/bin/devin",
+            "pa-qq-history-review.service",
+            "--no-gateway",
             "prepare_qq_entry.py",
             "QQ gateway connected",
         ):

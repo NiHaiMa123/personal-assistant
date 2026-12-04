@@ -57,6 +57,13 @@ def estimate_tokens(value):
     return max(1, len(str(value).encode("utf-8")) // 3)
 
 
+def _format_prompt_error(error_text):
+    lower = (error_text or "").lower()
+    if any(tok in lower for tok in ("rate limit", "rate_limit", "ratelimit", "quota", "limit will reset", "too many requests", "429")):
+        return "主脑模型当前触发限流或额度上限，暂时无法生成回复；请等待额度重置后再试，或明确告知是否切换其他可用模型。"
+    return "这轮主脑调用返回异常，未能生成可确认结果；已记录异常状态，请稍后重试或查看主脑服务日志。"
+
+
 def fast_ack_wait():
     try:
         if "PA_FAST_ACK_WAIT" in os.environ:
@@ -190,6 +197,7 @@ class NativeSession:
         self.broken = False
         self.steps_sink = None
         self.last_activity = time.monotonic()
+        self.last_error = None
 
     def data_home(self):
         return self.runtime.state / "provider" / self.qq_session / self.role
@@ -221,6 +229,13 @@ class NativeSession:
             if isinstance(text, str) and text:
                 with self.lock:
                     self.buffer = (self.buffer + text)[-12000:]
+                    self.last_activity = time.monotonic()
+        elif kind in ("agent_error", "error"):
+            err_obj = update.get("error") if isinstance(update.get("error"), dict) else update
+            err_msg = err_obj.get("message") or update.get("message") or update.get("text")
+            if isinstance(err_msg, str) and err_msg.strip():
+                with self.lock:
+                    self.last_error = redact(err_msg, 240)
                     self.last_activity = time.monotonic()
         elif kind in ("tool_call", "tool_call_update"):
             with self.lock:
@@ -367,6 +382,7 @@ class NativeSession:
             generation = self.generation
             self.in_flight += 1
             self.buffer = ""
+            self.last_error = None
             self.last_activity = time.monotonic()
         try:
             _, pending = self.client.request("session/prompt", {
@@ -390,7 +406,7 @@ class NativeSession:
             if isinstance(result, dict):
                 stop = result.get("stopReason") or "end_turn"
         except AcpError as exc:
-            error = str(exc)
+            error = f"[code={exc.code}] {exc}" if exc.code is not None else str(exc)
         except Exception as exc:
             error = type(exc).__name__
         with self.lock:
@@ -848,11 +864,16 @@ class Runtime:
                 if finish_state["error"]:
                     return "这轮和主脑的连接中断了；已有的改动和结果需要先核对，再说继续。"
                 return "这轮执行已超时。文件可能已有改动，接着做之前应先核对。"
+            err = finish_state["error"] or native.last_error
+            if err:
+                print("agent prompt error:", redact(err, 220), flush=True)
             with closing(self.ledger()) as ledger:
-                state = "stopped" if stop == "cancelled" or finish_state["error"] else "done"
+                state = "stopped" if stop == "cancelled" or err else "done"
                 session_ledger.close_task(ledger, task_id, state, int(time.time()))
             if stop == "cancelled":
                 return "这轮已中断。工作区可能已有部分改动；先核对，再明确继续或重做。"
+            if err and not text:
+                return _format_prompt_error(err)
             return text[:12000] or "这轮没有返回可确认的结果。"
         finally:
             native.steps_sink = None

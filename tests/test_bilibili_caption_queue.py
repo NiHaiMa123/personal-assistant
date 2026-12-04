@@ -5,7 +5,9 @@ import unittest
 
 from assistant_cli import bilibili_caption_queue as caption_queue
 from assistant_cli import bilibili_caption_review as bridge
-from assistant_cli import knowledge_queue, knowledge_replay
+import tempfile
+from pathlib import Path
+from assistant_cli import conversation_evidence, history_autoreview, history_review_timer, knowledge_queue, knowledge_replay
 
 BVID = "BV1y8Eu6EExD"
 OTHER_BVID = "BV1abc234xyz"
@@ -166,6 +168,52 @@ class CaptionQueueTests(unittest.TestCase):
         self.assertIn(("community", f"https://www.bilibili.com/video/{BVID}/?p=1&t=8",
                        "作者在合成样例里称开关已经开启"), rows)
         self.assertNotIn("community", {row[0] for row in rows if row[2] == "官方合成结论"})
+
+    def test_history_worker_never_claims_manual_captions_and_expired_never_fetches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            priv_path = root / "history-conv.sqlite3"
+            know_path = root / "knowledge.sqlite"
+            cat_path = root / "catalog.json"
+            cat_path.write_text(json.dumps([
+                {"topic": "合成字幕机制", "version": "v1", "kind": "official",
+                 "published": 900, "url": "https://official.example.invalid/spec", "finding": "公开目录结论"}
+            ], ensure_ascii=False), encoding="utf-8")
+            with sqlite3.connect(know_path) as kdb:
+                caption_queue.init(kdb)
+                res_app = caption_queue.approve(kdb, self.entry(observed=900, expires=2000), clock=lambda: 1000)
+                self.assertEqual(res_app["status"], "approved")
+                self.assertEqual(caption_queue.run_once(kdb, clock=lambda: 1100)["status"], "enqueued")
+            with sqlite3.connect(priv_path) as pdb:
+                conversation_evidence.init(pdb)
+                conversation_evidence.grant(
+                    pdb, "owner", "single-chat", since=500, until=5000, retention=5000,
+                    products=[], now=1000, pairs=[("合成字幕机制", "v1")],
+                )
+            timer_out = history_review_timer.run(priv_path, know_path, cat_path, clock=lambda: 1200)
+            self.assertEqual((timer_out["status"], timer_out["reviewed"]), ("ok", 0))
+            auto_calls = []
+            with sqlite3.connect(priv_path) as pdb, sqlite3.connect(know_path) as kdb:
+                auto_out = history_autoreview.run_once(
+                    pdb, kdb, lambda *_: auto_calls.append(1) or [], clock=lambda: 1200, pair=("合成字幕机制", "v1"))
+                self.assertEqual(auto_out["review"]["status"], "idle")
+                self.assertEqual(auto_calls, [])
+                row = kdb.execute("SELECT job_id,manual_review FROM knowledge_evidence").fetchone()
+                self.assertEqual(row, (None, 1))
+
+        preview_calls = []
+        def forbid_preview(*_a, **_k):
+            preview_calls.append(1)
+            self.fail("expired approval triggered source fetch")
+        now = 1900
+        self.assertEqual(self.approve(self.entry(approval_id="owner-exp-check", observed=1500, expires=2300), now=now)["status"], "approved")
+        self.assertEqual(caption_queue.run_once(self.db, clock=lambda: 2100)["status"], "enqueued")
+        ticket = knowledge_queue.claim(self.db, now=2100)
+        doc, _ = self.caption_doc({key: ticket[key] for key in ("topic", "version", "token", "evidence_ids")})
+        expired_res = bridge.review(self.db, doc, preview=forbid_preview, clock=lambda: 2350)
+        self.assertEqual(expired_res["status"], "approval_expired")
+        self.assertEqual(preview_calls, [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM knowledge_result").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

@@ -142,6 +142,17 @@ def run_prompt(prompt_id, params):
                 path = Path(cwd, name)
                 body = path.read_text() if path.exists() else "<missing>"
                 answer(session_id, prompt_id, "content of " + name + ": " + body)
+            elif "ACP_ERROR_RATE_LIMIT" in text.split("本人当前消息：\n", 1)[-1]:
+                send({"jsonrpc": "2.0", "id": prompt_id, "error": {
+                    "code": -32010,
+                    "message": "Protocol or application error",
+                    "data": "Reached free model rate limit. Your limit will reset in 2 hours 12 minutes."}})
+            elif "ACP_ERROR_GENERIC" in text.split("本人当前消息：\n", 1)[-1]:
+                send({"jsonrpc": "2.0", "id": prompt_id, "error": {
+                    "code": -32010,
+                    "message": "Protocol or application error"}})
+            elif "EMPTY_REPLY" in text.split("本人当前消息：\n", 1)[-1]:
+                send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}})
             elif re.search(r"JSON:", text):
                 answer(session_id, prompt_id, text.split("JSON:", 1)[1].strip())
             else:
