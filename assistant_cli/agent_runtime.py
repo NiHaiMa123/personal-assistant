@@ -7,6 +7,7 @@ session ledger so the transport daemon can check eligibility atomically.
 """
 import argparse
 import base64
+import hashlib
 from contextlib import closing, ExitStack
 import json
 import os
@@ -25,6 +26,7 @@ from uuid import uuid4
 
 from . import qq_images, qq_public_subtitles, session_ledger, task_process
 from .dev_session import AcpClient, AcpError, redact
+from .provider_print import PrintProviderClient
 
 ROOT = Path(__file__).resolve().parents[1]
 SOCKET = "/run/pa-owner-agent/agent.sock"
@@ -205,46 +207,54 @@ class NativeSession:
 
     def ensure(self):
         with self.lock:
-            if self.client is not None and not self.broken and self.client.proc is not None \
-                    and self.client.proc.poll() is None and self.native_id:
-                return
-        name, options = config()
-        if name != "devin":
-            raise RuntimeError("provider_not_devin")
-        binary = shutil.which(options["binary"]) or options["binary"]
+            if self.client is not None and not self.broken and self.native_id:
+                ready = getattr(self.client, "is_ready", None)
+                if ready() if callable(ready) else (self.client.proc is not None and self.client.proc.poll() is None):
+                    return
         workspace = self.runtime.workspace(self.qq_session)
+        name, options = config(workspace)
+        binary = shutil.which(options["binary"]) or options["binary"]
         home = self.data_home()
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._credentials_link()
         extra = {"PA_OWNER_SESSION": self.qq_session, "PA_QQ_SESSION": self.qq_session,
                  "PA_AGENT_WORKSPACE": str(workspace), "PA_AGENT_SOCKET": SOCKET,
                  "PYTHONPATH": str(ROOT)}
         for inherited in ("PA_OWNER_TOOLS_SOCKET",):
             if os.environ.get(inherited):
                 extra[inherited] = os.environ[inherited]
-        client = AcpClient(binary, workspace, home, self._notification, self._agent_request,
-                           self._client_closed, model=options.get("model") or "swe-2-high",
-                           new_session_group=True, extra_env=extra)
-        client.start()
         row = self.runtime.native_row(self.qq_session, self.role)
-        params = {"cwd": str(workspace), "mcpServers": []}
-        native_id = None
-        primed = False
-        if row and row["native_id"] and not row["invalidated"]:
-            try:
-                client.call("session/load", {"sessionId": row["native_id"], **params}, timeout=45)
-                native_id = row["native_id"]
-                primed = bool(row["primed"])
-            except (AcpError, TimeoutError, OSError):
-                # A lost native session never blocks the conversation; the
-                # workspace and the external ledger carry the recoverable state.
-                native_id = None
-        if native_id is None:
-            result = client.call("session/new", params, timeout=30)
-            native_id = result.get("sessionId")
-            if not isinstance(native_id, str) or not native_id:
-                raise AcpError("invalid_session_id")
+        if name == "devin":
+            self._credentials_link()
+            client = AcpClient(binary, workspace, home, self._notification, self._agent_request,
+                               self._client_closed, model=options.get("model") or "swe-2-high",
+                               new_session_group=True, extra_env=extra)
+            client.start()
+            params = {"cwd": str(workspace), "mcpServers": []}
+            native_id = None
             primed = False
+            if row and row["native_id"] and not row["invalidated"]:
+                try:
+                    client.call("session/load", {"sessionId": row["native_id"], **params}, timeout=45)
+                    native_id = row["native_id"]
+                    primed = bool(row["primed"])
+                except (AcpError, TimeoutError, OSError):
+                    # A lost native session never blocks the conversation; the
+                    # workspace and the external ledger carry the recoverable state.
+                    native_id = None
+            if native_id is None:
+                result = client.call("session/new", params, timeout=30)
+                native_id = result.get("sessionId")
+                if not isinstance(native_id, str) or not native_id:
+                    raise AcpError("invalid_session_id")
+                primed = False
+        else:
+            client = PrintProviderClient(name, binary, workspace, home, self._notification,
+                                         self._agent_request, self._client_closed, extra_env=extra,
+                                         args=options.get("args"), timeout=options.get("timeout", 930))
+            client.start()
+            stable = hashlib.sha256(f"{name}:{self.qq_session}:{self.role}".encode()).hexdigest()[:32]
+            native_id = f"{name}-{stable}"
+            primed = bool(row and row["primed"] and row["native_id"] == native_id and not row["invalidated"])
         with self.lock:
             self.client = client
             self.native_id = native_id
@@ -692,7 +702,7 @@ class Runtime:
 
     def build_blocks(self, row, ctx, workspace, native, task_id):
         session = row["session"]
-        primed = native.primed
+        primed = native.primed and not getattr(getattr(native, "client", None), "stateless", False)
         parts = []
         if not primed:
             policy = (ROOT / "agent/assistant.md").read_text(encoding="utf-8")

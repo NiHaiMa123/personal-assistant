@@ -3,8 +3,10 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 from assistant_cli import knowledge_queue, knowledge_replay, project_requests, tasks
+from assistant_cli import ops_tool
 from assistant_cli.ops_tool import reply, snapshot
 
 
@@ -34,7 +36,39 @@ class OpsToolTests(unittest.TestCase):
 
     def test_missing_paths_are_clear(self):
         with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(reply(task_db=Path(folder)/"none"),"本机没有可读的运行状态库。")
+            text = reply(task_db=Path(folder)/"none", provider="devin")
+            self.assertIn("当前主脑：devin", text)
+            self.assertIn("本机没有可读的运行状态库", text)
+
+    def test_schedule_and_delivery_counts_are_numeric_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            schedule_db = root/"schedules.sqlite"
+            delivery_db = root/"ledger.sqlite"
+            db = sqlite3.connect(schedule_db)
+            db.row_factory = sqlite3.Row
+            from assistant_cli import schedules
+            schedules.init(db)
+            schedules.create_schedule(db, "a"*64, "daily", "私密日程", {"time":"08:30"}, now=1000)
+            db.commit(); db.close()
+            db = sqlite3.connect(delivery_db)
+            db.row_factory = sqlite3.Row
+            from assistant_cli import session_ledger
+            session_ledger.init(db)
+            db.close()
+            data = snapshot(schedule_db=schedule_db, delivery_db=delivery_db, provider="codex", now=1004)
+            self.assertEqual(data["provider"], "codex")
+            self.assertEqual(data["schedules"]["active"], 1)
+            self.assertEqual(data["deliveries"]["artifacts"], 0)
+            text = reply(schedule_db=schedule_db, delivery_db=delivery_db, provider="codex")
+            self.assertIn("调度：活动 1", text)
+            self.assertNotIn("私密日程", text)
+
+    def test_backup_wrapper_delegates_to_strict_archive_cli(self):
+        with mock.patch("assistant_cli.backup_archive.main", return_value=0) as wrapped:
+            result = ops_tool.main(["backup", "seal", "--revision", "r"])
+        self.assertEqual(result, 0)
+        wrapped.assert_called_once_with(["seal", "--revision", "r"])
 
 
 if __name__ == "__main__":

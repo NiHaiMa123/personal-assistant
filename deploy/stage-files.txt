@@ -276,3 +276,5 @@ assistant_cli/workspace_browser.py
 tests/test_task_process.py
 tests/test_workspace_browser.py
 tests/test_runtime_process_cleanup.py
+assistant_cli/provider_print.py
+tests/test_provider_print.py

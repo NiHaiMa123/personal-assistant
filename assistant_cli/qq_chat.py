@@ -119,6 +119,7 @@ class Conversation:
         self.profile_db = os.environ.get("PA_PROFILE_DB", "/var/lib/pa-qq-memory/profile.sqlite3")
         self.owner_scope = os.environ.get("PA_MEMORY_SCOPE", "personal-assistant")
         self.follow_db = os.environ.get("PA_FOLLOW_STATE")
+        self.delivery_db = os.environ.get("PA_DELIVERY_DB", "/var/lib/pa-qq-delivery/ledger.sqlite")
         self.local_views = {}
         self.view_lock = threading.Lock()
 
@@ -154,7 +155,8 @@ class Conversation:
             except ValueError as exc:
                 return "项目控制操作未执行：" + str(exc)
         if name == "ops":
-            return ops_tool.reply(task_db=self.task_db, knowledge_db=self.public_db, inbox_db=self.inbox)
+            return ops_tool.reply(task_db=self.task_db, knowledge_db=self.public_db, inbox_db=self.inbox,
+                              schedule_db=self.schedule_db, delivery_db=self.delivery_db)
         if name == "brief":
             report = daily_brief.read_current()
             if not report:
