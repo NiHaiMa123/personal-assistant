@@ -81,7 +81,7 @@ class OwnerMcpTests(unittest.TestCase):
             tools = read_mcp_message(proc)["result"]["tools"]
             names = {row["name"] for row in tools}
             self.assertTrue({"memory", "profile", "reminders", "schedule", "brief", "knowledge", "reset", "follow",
-                             "ops", "progress", "project_control", "project_message", "orders", "location",
+                             "ops", "progress", "project-control", "project-message", "project_control", "project_message", "orders", "location",
                              "history", "deliver_file"} <= names)
             send_mcp(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
                 "name": "memory", "arguments": {"action": "query", "query": "写作"}}})
@@ -93,7 +93,8 @@ class OwnerMcpTests(unittest.TestCase):
                 "name": "deliver_file", "arguments": {"path": "notes/report.md", "mime": "text/markdown"}}})
             response = read_mcp_message(proc)
             self.assertEqual(json.loads(response["result"]["content"][0]["text"])["delivery_id"], 3)
-            self.assertEqual(agent.requests[-1]["deliver_file"], "notes/report.md")
+            self.assertEqual(agent.requests[-1]["deliver_file"]["path"], "notes/report.md")
+            self.assertEqual(set(agent.requests[-1]), {"session", "deliver_file"})
             proc.stdin.close(); proc.wait(timeout=5)
             self.assertEqual(proc.returncode, 0)
 

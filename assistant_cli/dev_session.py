@@ -5,6 +5,7 @@ process arguments; it is sent as JSON-RPC prompt content. State is local SQLite
 and is not part of the Git repository.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -526,7 +527,7 @@ class DevController:
             if self.session_active:
                 return
             params = {"cwd": str(self.workspace),
-                      "mcpServers": [acp_server_config("devin-development", Path(__file__).resolve().parents[1])]}
+                      "mcpServers": [acp_server_config(hashlib.sha256(b"devin-development").hexdigest(), Path(__file__).resolve().parents[1])]}
             if self.session_id and valid_session_id(self.session_id):
                 try:
                     self.client.call("session/load", {"sessionId": self.session_id, **params}, timeout=45)

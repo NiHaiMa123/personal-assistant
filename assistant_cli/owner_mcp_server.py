@@ -57,8 +57,10 @@ TOOLS = [
     ("follow", "Manage followed public sources", _any_json("follow action JSON")),
     ("ops", "Read local service operations summary", _schema({})),
     ("progress", "Read project progress context", _schema({})),
-    ("project_control", "Control the background project runner", _any_json("project control action JSON")),
-    ("project_message", "Send a message to the background project runner", _any_json("project message action JSON")),
+    ("project-control", "Control the background project runner", _any_json("project control action JSON")),
+    ("project-message", "Send a message to the background project runner", _any_json("project message action JSON")),
+    ("project_control", "Alias of project-control", _any_json("project control action JSON")),
+    ("project_message", "Alias of project-message", _any_json("project message action JSON")),
     ("orders", "List recent owner project orders", _schema({})),
     ("location", "Read latest consented owner phone location", _schema({})),
     ("history", "Search owner QQ history with memory-forget filters", _schema(
@@ -110,12 +112,12 @@ def call_tool(name, arguments, session, chat_socket, agent_socket):
         path = str(arguments.get("path") or "")
         if not path or len(path) > 512 or "\x00" in path:
             raise ValueError("invalid workspace path")
-        payload = {"session": session, "deliver_file": path}
+        spec = {"path": path}
         if isinstance(arguments.get("mime"), str):
-            payload["mime"] = arguments["mime"]
+            spec["mime"] = arguments["mime"]
         if isinstance(arguments.get("name"), str):
-            payload["name"] = arguments["name"]
-        return unix_exchange(agent_socket, payload, timeout=10)
+            spec["filename"] = arguments["name"]
+        return unix_exchange(agent_socket, {"session": session, "deliver_file": spec}, timeout=10)
     routed = ALIASES.get(name, name)
     if routed not in {tool for tool, _, _ in TOOLS} and routed not in {"project-control", "project-message"}:
         raise ValueError("unknown tool")
