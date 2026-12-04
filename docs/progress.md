@@ -259,3 +259,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 ### 第二阶段里程碑 3：本地 MCP 能力服务器（12 月 4 日，北京时间）
 
 新增纯标准库 `assistant_cli.owner_mcp_server`：MCP stdio JSON-RPC 2.0 服务支持 `initialize`、`notifications/initialized`、`tools/list` 与 `tools/call`，接受标准 Content-Length 帧（并兼容本地换行 JSON 测试夹具），单帧和参数都有字节上限。工具面包含 memory、profile、reminders、schedule、brief、knowledge、reset、follow、ops、progress、project-control/project-message（并保留下划线别名）、orders、location、history 与 `deliver_file` 工作区投递。除投递直接按协议请求 pa-owner-agent 外，其余能力都包装为窄 JSON 经 `/run/pa-qq-chat/chat.sock` 的既有 owner-tool 通道；服务器不直接打开私有数据库、不继承 QQ 凭证，也不绕过 socket 对端校验。Devin ACP 的 `session/new` 与 `session/load` 现在注入 `pa-owner` MCP 配置，按 session 环境变量传 `PA_OWNER_SESSION`、两个 socket 路径和只读代码 `PYTHONPATH`；Claude print-mode 会生成受限 `--mcp-config`，Codex print-mode 会生成独立 `CODEX_HOME` 的 `[mcp_servers.pa-owner]` 配置。`python3 -m assistant_cli.owner_tools` 原 CLI 不变。新增假 Unix socket/MCP/ACP 测试验证 initialize、工具清单、socket 转发形状、交付包形状及 new/load 注入；完整 **398 项 unittest 通过**（投递形状修正后目标测试复测通过）。未调用真实外部模型或发送 QQ 消息。
+
+### 第二阶段里程碑 4：统一底座收敛与生产回归（12 月 4 日，北京时间）
+
+架构文档已明确后续个人功能统一走 **Agent Skills + 通用主动调度引擎 + 统一投递账本 + 本地 MCP Server**。08:30 早报、重置提醒、关注源复查仍由既有状态库/计时器/投递账本承载，本阶段不改变其数据规则。此提交作为同一不可变 release 的生产切换目标：`deploy-core-release.sh` 会先重新验证 stage manifest 和完整 unittest，再统一切换 owner-agent、chat broker、delivery transport 与两阶段 QQ gateway hook，并检查 `pa-qq`、`pa-qq-chat`、`pa-owner-agent`、`pa-qq-delivery` active 及两个 Unix socket 可连通。切换验证不会向本人 QQ 或手机发送测试消息。

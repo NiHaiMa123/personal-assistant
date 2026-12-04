@@ -31,3 +31,16 @@ QQ / 定时器 / 来源插件 → 事件归一化 → 状态与证据 → 规则
 - [LongMemEval](https://arxiv.org/abs/2410.10813)：验收按信息提取、跨会话、时间推理、知识更新、信息不足时拒猜分类，不能只测能不能搜到字。
 - [Mem0](https://arxiv.org/abs/2504.19413) 和 [Zep](https://arxiv.org/abs/2501.13956)：参考候选提炼与版本时间，但不先引入额外服务。
 - [SQLite FTS5](https://www.sqlite.org/fts5.html)：ASCII 较长关键词使用 trigram 索引，中文/短词先用字面精确匹配；这是可复现的基线，不自称语义记忆。
+
+## 第二阶段收敛后的统一功能底座（2026 年 12 月 4 日）
+
+后续新增个人功能不再各自复制一套“定时、上下文、发送、记忆”逻辑，而统一落在四块底座上：
+
+1. **Agent Skills**：`agent/assistant.md` 只保留稳定边界，`agent/skills/*/SKILL.md` 承载按需操作说明。记忆与画像、提醒与日程、日报与主动 offer、知识与检索、重置与字幕、文件交付、项目目标与运维分别演进，避免核心提示词无限膨胀。
+2. **通用主动调度引擎**：`schedule` SQLite 状态机统一描述一次唤醒、周期/日历计划和任务触发型主动工作；08:30 早报、重置提醒、关注源复查等既有链路继续作为该引擎上的任务/计划运行，不改为模型自发发送。
+3. **统一投递账本**：所有面向本人 QQ 的文本、文件和主动通知都经 delivery ledger 登记预览、发送、确认或不确定状态。快速 ack 与慢任务最终回复是同一轮的两个阶段，不绕过账本/网关边界；未知结果不盲目重复。
+4. **本地 MCP Server**：`assistant_cli.owner_mcp_server` 以 stdio JSON-RPC 2.0 向主脑暴露 memory、profile、reminders、schedule、brief、knowledge、reset、follow、ops、progress、project-control/project-message、orders、location、history 与工作区文件交付。它只转发到 `/run/pa-qq-chat/chat.sock` 与 `/run/pa-owner-agent/agent.sock` 的既有窄协议，账号、凭证和数据库权限边界不变；`owner_tools` CLI 继续作为兼容入口。
+
+记忆也按四层理解：精简核心记忆包、受遗忘过滤约束的历史原对话、工作区 `notes/*.md` 持续笔记、以及 SQLite 中唯一权威的事实/版本/遗忘状态。语义提取器只是异步写入候选；校验、幂等键、`forget_version` 冲突压制与降级正则都在程序内完成。
+
+本阶段的一次不可变 git 提交同时承载 owner-agent、QQ chat broker、delivery transport 和 QQ gateway hook。`deploy/deploy-core-release.sh` 是唯一的生产切换路径：它先验证 stage manifest 与全量 unittest，再短暂停止四个核心服务、安装同一提交、移除过渡 drop-in、启动并验证 socket/网关，最后记录可回滚 SHA。08:30 早报与重置提醒的状态库、计时器和投递语义不在切换中重写。
