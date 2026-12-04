@@ -83,6 +83,10 @@ class CoreReleaseScriptShapeTests(unittest.TestCase):
             "pa-owner-schedule.service",
             "pa-qq-task-remind.service",
             "pa-qq-follow-send.service",
+            "pa-bilibili-caption-review.service",
+            "vendor=${vendor_bin%/bin/devin}",
+            'test -x "$vendor/bin/devin"',
+            "/run/pa-owner-agent/vendor/bin/devin",
             "prepare_qq_entry.py",
             "QQ gateway connected",
         ):

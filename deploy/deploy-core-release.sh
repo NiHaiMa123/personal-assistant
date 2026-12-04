@@ -94,6 +94,7 @@ units=(
     /etc/systemd/system/pa-owner-schedule.service
     /etc/systemd/system/pa-qq-task-remind.service
     /etc/systemd/system/pa-qq-follow-send.service
+    /etc/systemd/system/pa-bilibili-caption-review.service
 )
 
 backup_key() {
@@ -120,7 +121,7 @@ backup_host() {
         sudo -n cp -a /opt/personal-assistant/qq-bot.py "$tmp/host-backup/qq-bot.py"
     fi
     {
-        for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service; do
+        for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service pa-bilibili-caption-review.service; do
             printf '\n[%s]\n' "$unit"
             systemctl show "$unit" -p WorkingDirectory -p DropInPaths -p ActiveState -p SubState 2>/dev/null || true
         done
@@ -189,6 +190,8 @@ for required in \
     deploy/systemd/pa-owner-schedule.service \
     deploy/systemd/pa-qq-task-remind.service \
     deploy/systemd/pa-qq-follow-send.service \
+    deploy/systemd/pa-bilibili-caption-review.service \
+    deploy/systemd/pa-bilibili-caption-review.timer \
     agent/assistant.md \
     agent/brain.toml; do
     test -f "$tmp/source/$required"
@@ -207,11 +210,14 @@ for account in pa-owner-agent pa-qq pa-brain; do
 done
 test -x /opt/personal-assistant/qq-venv/bin/python
 test -f /opt/personal-assistant/qq-bot.py
-vendor=$(sudo -n -u pa-brain readlink -f /var/lib/pa-brain/.local/bin/devin)
-case "$vendor" in
+vendor_bin=$(sudo -n -u pa-brain readlink -f /var/lib/pa-brain/.local/bin/devin)
+case "$vendor_bin" in
     /var/lib/pa-brain/.local/share/devin/cli/_versions/*/bin/devin) ;;
     *) echo "unexpected Devin CLI vendor path" >&2; exit 2 ;;
 esac
+vendor=${vendor_bin%/bin/devin}
+sudo -n -u pa-brain test -d "$vendor/bin"
+sudo -n -u pa-brain test -x "$vendor/bin/devin"
 release=/opt/pa-core-releases/$target
 entry=/opt/personal-assistant/qq-bot.py
 ledger=/var/lib/pa-qq-delivery/ledger.sqlite
@@ -232,6 +238,8 @@ sed -e "s|@RELEASE@|$release|g" \
     "$tmp/source/deploy/systemd/pa-qq-task-remind.service" > "$tmp/rendered/pa-qq-task-remind.service"
 sed -e "s|@RELEASE@|$release|g" \
     "$tmp/source/deploy/systemd/pa-qq-follow-send.service" > "$tmp/rendered/pa-qq-follow-send.service"
+sed -e "s|@CODE@|$release|g" \
+    "$tmp/source/deploy/systemd/pa-bilibili-caption-review.service" > "$tmp/rendered/pa-bilibili-caption-review.service"
 sudo -n systemd-analyze verify \
     "$tmp/rendered/pa-ops-broker.service" \
     "$tmp/rendered/pa-owner-agent.service" \
@@ -239,7 +247,8 @@ sudo -n systemd-analyze verify \
     "$tmp/rendered/pa-qq-delivery.service" \
     "$tmp/rendered/pa-owner-schedule.service" \
     "$tmp/rendered/pa-qq-task-remind.service" \
-    "$tmp/rendered/pa-qq-follow-send.service"
+    "$tmp/rendered/pa-qq-follow-send.service" \
+    "$tmp/rendered/pa-bilibili-caption-review.service"
 python3 "$tmp/source/deploy/prepare_qq_entry.py" "$entry" "$release" "$tmp/entry.py" \
     --chat --images --profile --fast-ack
 
@@ -283,7 +292,8 @@ would update units:
   pa-qq-delivery.service     WorkingDirectory=$release
   pa-owner-schedule.service  WorkingDirectory=$release
   pa-qq-task-remind.service  WorkingDirectory=$release
-  pa-qq-follow-send.service  WorkingDirectory=$release
+  pa-qq-follow-send.service          WorkingDirectory=$release
+  pa-bilibili-caption-review.service  WorkingDirectory=$release
 would rewrite the owner hook in /opt/personal-assistant/qq-bot.py for two-stage fast-ack delivery
 would remove temporary drop-ins:
 $(printf '  %s\n' "${dropins[@]}")
@@ -324,6 +334,7 @@ sudo -n install -m 0644 "$tmp/rendered/pa-ops-broker.service" /etc/systemd/syste
 sudo -n install -m 0644 "$tmp/rendered/pa-owner-schedule.service" /etc/systemd/system/pa-owner-schedule.service
 sudo -n install -m 0644 "$tmp/rendered/pa-qq-task-remind.service" /etc/systemd/system/pa-qq-task-remind.service
 sudo -n install -m 0644 "$tmp/rendered/pa-qq-follow-send.service" /etc/systemd/system/pa-qq-follow-send.service
+sudo -n install -m 0644 "$tmp/rendered/pa-bilibili-caption-review.service" /etc/systemd/system/pa-bilibili-caption-review.service
 
 say "removing superseded single-file release drop-ins"
 for dropin in "${dropins[@]}"; do
@@ -369,7 +380,10 @@ say "starting owner agent"
 sudo -n systemctl start pa-owner-agent.service
 owner_ready=0
 for _ in $(seq 1 30); do
-    if sudo -n -u pa-qq test -S /run/pa-owner-agent/agent.sock; then
+    if sudo -n -u pa-qq test -S /run/pa-owner-agent/agent.sock
+owner_pid=$(systemctl show pa-owner-agent.service -p MainPID --value)
+[ -n "$owner_pid" ] && [ "$owner_pid" != 0 ]
+sudo -n nsenter -t "$owner_pid" -m test -x /run/pa-owner-agent/vendor/bin/devin; then
         owner_ready=1
         break
     fi
@@ -415,7 +429,7 @@ say "verifying unified production shape"
 for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service; do
     systemctl is-active --quiet "$unit"
 done
-for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service; do
+for unit in pa-ops-broker.service pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-owner-schedule.service pa-qq-task-remind.service pa-qq-follow-send.service pa-bilibili-caption-review.service; do
     actual=$(systemctl show "$unit" -p WorkingDirectory --value)
     [ "$actual" = "$release" ]
 done
