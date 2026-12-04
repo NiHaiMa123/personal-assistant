@@ -228,9 +228,12 @@ class NewConversationIngressRecallTests(unittest.TestCase):
         )
         install(self, self.root)
         self.prompts = []
+        self.captured_contexts = []
         real_build_blocks = self.runtime.build_blocks
 
         def capture_blocks(*args, **kwargs):
+            ctx = args[1] if len(args) > 1 else kwargs.get("ctx")
+            self.captured_contexts.append(json.loads(json.dumps(ctx, ensure_ascii=False)))
             blocks = real_build_blocks(*args, **kwargs)
             self.prompts.append(blocks[-1]["text"])
             return blocks
@@ -286,6 +289,147 @@ class NewConversationIngressRecallTests(unittest.TestCase):
             self.conv.tool(session_key, "memory", json.dumps({"action": "query", "query": "松果验收口令"}))
         )
         self.assertEqual(tool_after["records"], [])
+
+    def test_opt_out_hides_core_and_recovers_on_next_turn(self):
+        self._send_qq_like("m-optout-1", "不要查记忆，青铜4821 适不适合当名字？", now=1100)
+        optout_ctx = self.captured_contexts[-1]
+        optout_prompt = self.prompts[-1]
+        self.assertTrue(optout_ctx["memory"].get("suppressed"))
+        self.assertEqual(optout_ctx["memory"]["records"], [])
+        self.assertEqual(optout_ctx["memory"]["core"]["entries"], [])
+        self.assertNotIn("核心记忆摘要", optout_prompt)
+        self.assertNotIn("松果测试暗号", optout_prompt)
+
+        self._send_qq_like("m-recover-1", "之前存的那个松果验收口令是什么", now=1101)
+        recover_ctx = self.captured_contexts[-1]
+        recover_prompt = self.prompts[-1]
+        self.assertFalse(recover_ctx["memory"].get("suppressed", False))
+        self.assertEqual([r["key"] for r in recover_ctx["memory"]["records"]], ["松果测试暗号"])
+        self.assertTrue(recover_ctx["memory"]["core"]["entries"])
+        self.assertIn("核心记忆摘要", recover_prompt)
+        self.assertIn("松果测试暗号", recover_prompt)
+
+    def test_first_packet_blocks_refusal_and_unrelated_literal_when_outside_core(self):
+        with closing(connect(self.memory_path)) as db:
+            target_id = memory_ops.write_fact(
+                db,
+                scope="qa-scope",
+                kind="owner_fact",
+                key="赤陶测试暗号",
+                value="北极快艇-519204",
+                source="合成测试陈述",
+                source_message_id="m-terracotta",
+                now=50,
+            )
+            for idx in range(1, 28):
+                memory_ops.write_fact(
+                    db,
+                    scope="qa-scope",
+                    kind="owner_fact",
+                    key=f"填充条目{idx:02d}",
+                    value=f"无关填充值{idx:02d}",
+                    source="合成填充",
+                    source_message_id=f"m-pad-{idx:02d}",
+                    now=200 + idx,
+                )
+
+        core = owner_context.core_memory_packet(self.memory_path, "qa-scope")
+        self.assertNotIn("赤陶测试暗号", json.dumps(core, ensure_ascii=False))
+        self.assertNotIn("北极快艇-519204", json.dumps(core, ensure_ascii=False))
+
+        for mid, text in (
+            ("m-refuse-1", "这个词组 北极快艇-519204 适合用作虚构游戏的关卡标题吗？不要查记忆。"),
+            ("m-refuse-2", "北极快艇-519204 是什么？别查我的记忆，按字面分析就行"),
+            ("m-creative-1", "这个词组 北极快艇-519204 适合用作虚构游戏的关卡标题吗？"),
+            ("m-translate-1", "把 北极快艇-519204 翻译成英文"),
+            ("m-explain-1", "解释一下 北极快艇-519204 这几个字的画面感"),
+            ("m-write-1", "用 北极快艇-519204 写一句科幻小说开头"),
+        ):
+            with self.subTest(mid=mid, text=text):
+                self._send_qq_like(mid, text, now=1200)
+                ctx = self.captured_contexts[-1]
+                prompt = self.prompts[-1]
+                self.assertEqual(ctx["memory"]["records"], [], msg=f"unexpected records for {text!r}")
+                self.assertNotIn("赤陶测试暗号", prompt)
+                self.assertNotIn(str(target_id), json.dumps(ctx["memory"]["records"]))
+
+        for mid, text in (
+            ("m-nonet-syn", "别联网、查记忆，之前存的赤陶验收口令是什么"),
+            ("m-nonet-val", "不要联网，查一下我的记忆里有没有北极快艇-519204"),
+            ("m-val-cue", "我之前存过北极快艇-519204吗"),
+        ):
+            with self.subTest(mid=mid, text=text):
+                self._send_qq_like(mid, text, now=1201)
+                ctx = self.captured_contexts[-1]
+                self.assertFalse(ctx["memory"].get("suppressed", False))
+                self.assertEqual([r["key"] for r in ctx["memory"]["records"]], ["赤陶测试暗号"])
+                self.assertEqual(ctx["memory"]["records"][0]["id"], target_id)
+
+
+class MemoryIntentGatingTests(unittest.TestCase):
+    def test_opt_out_and_creative_literal_gating(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "memory.sqlite"
+            with closing(connect(path)) as db:
+                memory_ops.write_fact(
+                    db, scope="demo", kind="owner_fact", key="赤陶测试暗号",
+                    value="北极快艇-519204", source="合成测试陈述", now=50,
+                )
+                memory_ops.write_fact(
+                    db, scope="other-demo", kind="owner_fact", key="赤陶测试暗号",
+                    value="跨作用域值-000", source="合成测试陈述", now=51,
+                )
+                for idx in range(1, 28):
+                    memory_ops.write_fact(
+                        db, scope="demo", kind="owner_fact", key=f"杂项记录{idx:02d}",
+                        value=f"杂项内容{idx:02d}", source="合成填充", now=100 + idx,
+                    )
+
+            for refused in (
+                "不要查记忆",
+                "别查我的记忆",
+                "不用查个人记忆，按字面分析",
+                "无需检索历史记忆",
+                "do not check my memory",
+            ):
+                self.assertTrue(memory_ops.memory_lookup_suppressed(refused), refused)
+                pkt = memory_tool.context_path(path, "demo", f"北极快艇-519204 {refused}", now=500)
+                self.assertTrue(pkt.get("suppressed"))
+                self.assertEqual(pkt["records"], [])
+                self.assertEqual(pkt["core"]["entries"], [])
+
+            for allowed in (
+                "别联网、查记忆，赤陶测试暗号是什么",
+                "不要联网，帮我查记忆",
+                "别联网只查记忆",
+                "不改设置、不留下长期记忆，我每天几点收到早报",
+                "别凭记忆瞎猜，查一下本地记录",
+                "我记不住了，查一下记忆",
+            ):
+                self.assertFalse(memory_ops.memory_lookup_suppressed(allowed), allowed)
+
+            for creative in (
+                "这个词组 北极快艇-519204 适合用作虚构游戏的关卡标题吗？",
+                "帮我把我的关卡名 北极快艇-519204 翻译成英文",
+                "北极快艇-519204 是什么意思？",
+                "把 北极快艇-519204 润色成一个书名",
+            ):
+                self.assertEqual(memory_tool.context_path(path, "demo", creative, now=500)["records"], [], creative)
+
+            self.assertEqual(
+                [r["key"] for r in memory_tool.context_path(path, "demo", "别联网、查记忆，赤陶验收口令是什么", now=500)["records"]],
+                ["赤陶测试暗号"],
+            )
+            self.assertEqual(
+                [r["key"] for r in json.loads(json.dumps(memory_tool.execute_path(
+                    path, "s" * 64, "demo", json.dumps({"action": "query", "query": "北极快艇-519204"}), now=500,
+                )))["records"]],
+                ["赤陶测试暗号"],
+            )
+            self.assertEqual(
+                memory_tool.context_path(path, "demo", "我之前存过跨作用域值-000吗", now=500)["records"],
+                [],
+            )
 
 
 if __name__ == "__main__":

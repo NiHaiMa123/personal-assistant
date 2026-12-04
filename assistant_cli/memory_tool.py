@@ -7,7 +7,16 @@ import time
 
 from .__main__ import connect
 from .dev_session import contains_secret
-from .memory_ops import write_fact, search, forget, record_event, extract_one, revision_state, history_exclusions
+from .memory_ops import (
+    extract_one,
+    forget,
+    history_exclusions,
+    memory_lookup_suppressed,
+    record_event,
+    revision_state,
+    search,
+    write_fact,
+)
 from .public_brief import BEIJING
 
 ACTIONS={"query","write","forget","extract"}
@@ -78,6 +87,9 @@ def context_path(path,scope,query,now=None,limit=6):
     now=int(time.time()) if now is None else int(now)
     try:
         with closing(connect(path)) as db:
+            if memory_lookup_suppressed(query):
+                return {"available":True,"suppressed":True,"records":[],
+                        "core":{"available":True,"entries":[],"bytes":0,"suppressed":True},**revision_state(db,scope)}
             from .owner_context import core_memory_packet
             return {"available":True,**_records_payload(search(db,scope=scope,query=query,now=now,limit=limit)),
                     "core":core_memory_packet(path,scope,now),**revision_state(db,scope)}

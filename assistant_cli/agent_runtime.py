@@ -920,7 +920,8 @@ class Runtime:
         primed = native.primed and not getattr(getattr(native, "client", None), "stateless", False)
         parts = []
         memory_ctx = ctx.get("memory") if isinstance(ctx, dict) else None
-        core_packet = memory_ctx.get("core") if isinstance(memory_ctx, dict) else None
+        memory_suppressed = bool(memory_ctx.get("suppressed")) if isinstance(memory_ctx, dict) else False
+        core_packet = None if memory_suppressed else (memory_ctx.get("core") if isinstance(memory_ctx, dict) else None)
         memory_revision = memory_ctx.get("revision") if isinstance(memory_ctx, dict) else None
         stored_native = self.native_row(session, "exec")
         stored_revision = stored_native["memory_revision"] if stored_native and "memory_revision" in stored_native.keys() else None

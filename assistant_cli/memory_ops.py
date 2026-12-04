@@ -261,6 +261,38 @@ _PERSONAL_RECALL=re.compile(
     r"|(?:之前|以前|上次|先前|早先|刚才)(?:存|记|留|说|设|写|发)(?:过|下|好)?的?"
     r"|已保存|存过|记过|存下的?|记下的?|留下的?"
 )
+_STRONG_MEMORY_CUE=re.compile(
+    r"(?:查|找|看|翻)(?:一下|看)?(?:我的?|之前|以前|本地|历史)?(?:的)?记忆"
+    r"|记忆(?:里|中)"
+    r"|(?:之前|以前|上次|先前|早先|刚才)(?:存|记|留|保存|记录|设)(?:过|下|好)?的?"
+    r"|我(?:之前|以前|上次)?(?:存过|记过|存的|记的|保存的|记录的|留下的|设定的|设置的)"
+    r"|已保存|存过|记过|你(?:记[得住]|之前记)"
+)
+_NON_MEMORY_TASK=re.compile(
+    r"翻译(?:成|为|一下)?|英译|中译"
+    r"|润色|改写|扩写|缩写|仿写|造句|押韵|谐音|拆字|解释一下|字面意思|画面感"
+    r"|是什么(?:意思|梗|植物|动物|概念|风格)"
+    r"|写一?(?:句|段|首|篇|个)|生成一?(?:句|段|个)|起(?:个)?名|命名|配一?(?:个)?(?:副标题|标题)"
+    r"|适?合(?:用作|用来|当作|当成|做|作为)|适不适合(?:用作|用来|当作|当成|做|作为)"
+    r"|关卡(?:标题|名)|虚构(?:游戏|小说|故事)|宣传语|口号|广告语|书名|歌名|网名|队名"
+    r"|读起来(?:顺口|怎么样)"
+)
+_NO_MEMORY_LOOKUP=re.compile(
+    r"(?:不要|别|不用|不必|无需|切勿|勿|禁止|不准|不得|不)"
+    r"(?:去|再|主动|自动|顺便|顺手|额外)?"
+    r"(?:(?:查(?:找|询|阅|看)?|翻(?:查|看)?|检索|读(?:取)?|调(?:用|取)?|看|参考|结合|依赖|使用|用)"
+    r"(?:一下|一)?(?:我(?:之前|以前)?(?:存|记|保存|留下)的|我的?|个人|本地|长期|历史|已有|已存|之前(?:的)?|任何|相关){0,2}(?:记忆|回忆)"
+    r"|回忆(?:我的?|之前|以前|历史)?)"
+)
+_NO_MEMORY_LOOKUP_EN=re.compile(
+    r"(?i)\b(?:do\s+not|don['’]t|dont|never|stop)\s+(?:check|search|query|read|use|lookup|look\s+up|recall)\s+(?:my\s+|local\s+|personal\s+)?memory\b"
+)
+
+
+def memory_lookup_suppressed(text):
+    """Return True only when the text explicitly instructs not consulting memory."""
+    raw = text or ""
+    return bool(_NO_MEMORY_LOOKUP.search(raw) or _NO_MEMORY_LOOKUP_EN.search(raw))
 _PROCEDURE=re.compile(r"怎么|如何|怎样|怎么办|步骤|教程|什么时候|啥时候|何时|几时|几点|哪天|周几|会不会|会下|会有")
 _AVAILABILITY=re.compile(r"适合(?:约|安排)?(?:谈|讨论|开会|会面)|(?:约|安排|腾出|空出).{0,6}(?:讨论|会议|开会|会面|时间)|(?:有|没)时间|我.{0,10}(?:能|要|想).{0,5}(?:约|安排)")
 _BRIEF_TERMS=r"晨报|早报|日报|简报|brief"
@@ -398,6 +430,8 @@ def _semantic_match_score(raw, row, *, explicit, procedural, temporal_key, expli
 
 def _retrieval_score(query,row,*,explicit_lookup=False):
     raw=query or ""
+    if not explicit_lookup and memory_lookup_suppressed(raw):
+        return 0
     compact=_compact_text(raw)
     questionless=_questionless(raw)
     content_query=_QUESTION_NOISE.sub("",_content_without_temporal(raw))
@@ -406,6 +440,9 @@ def _retrieval_score(query,row,*,explicit_lookup=False):
     value=_compact_text(row["value"])
     hay=_compact_text(row["key"]+" "+row["value"])
     explicit=bool(_LOOKUP.search(raw))
+    personal_cue=bool(_PERSONAL_RECALL.search(raw))
+    strong_memory_cue=bool(_STRONG_MEMORY_CUE.search(raw))
+    non_memory_task=bool(_NON_MEMORY_TASK.search(raw))
     procedural=bool(_PROCEDURE.search(raw))
     temporal_key=bool(key and not _content_without_temporal(row["key"]))
     time_question=bool(_TIME_ASK.search(raw))
@@ -423,11 +460,14 @@ def _retrieval_score(query,row,*,explicit_lookup=False):
         if key_core==questionless or explicit or explicit_lookup or (key_core!=key and time_question):
             direct=105
     if len(value)>=2 and (value in compact or value in questionless):
-        direct=max(direct,100)
+        if (explicit_lookup or value==compact or value==questionless or strong_memory_cue or
+                (personal_cue and not non_memory_task)):
+            direct=max(direct,100)
     if not direct and any(len(key_core)>n and key_core[-n:] in questionless for n in (4,3,2)):
-        overlap=_lcs_len(content_query,_content_without_temporal(row["value"]))
-        if overlap>=4:
-            direct=35+min(15,overlap)
+        if not non_memory_task and (explicit_lookup or strong_memory_cue or personal_cue):
+            overlap=_lcs_len(content_query,_content_without_temporal(row["value"]))
+            if overlap>=4:
+                direct=35+min(15,overlap)
     if direct:
         return direct+(10 if concept else 0)
     semantic=_semantic_match_score(
@@ -451,6 +491,8 @@ def _retrieval_score(query,row,*,explicit_lookup=False):
 
 
 def search(db,*,scope,query,now,limit=8,offset=0,since=None,until=None,explicit_lookup=False):
+    if not explicit_lookup and memory_lookup_suppressed(query):
+        return []
     rows=db.execute("""SELECT * FROM memory WHERE scope=? AND since<=? AND (superseded IS NULL OR superseded>?)
         AND (expires IS NULL OR expires>?)""",(scope,now,now,now)).fetchall()
     rows=effective_rows(rows,now)

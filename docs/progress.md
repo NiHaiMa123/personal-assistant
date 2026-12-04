@@ -307,3 +307,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 - **QQ 新会话记忆首次近义召回修复（PA-QA-MEM-RECALL）**：
   1. 在 `assistant_cli/memory_ops.py` 的 `_retrieval_score()` 中新增通用的实体拆解与语义属性族匹配 `_semantic_match_score()`，并在 `_LOOKUP` 补充自然追问短语，使「实体 + 近义属性词」（如测试/验收/核验、暗号/口令/密码、货架号/库位/编号、发布/上线、规范/流程、账号/账户等）可在 `context_path()` 与显式 `memory` 工具首次查询（`memory_tool.execute(..., explicit_lookup=True)`）直接命中；同时移除 `assistant_cli/__main__.py` `SCHEMA` 中已被 `memory_ops.ensure()` 废弃并清理的旧唯一索引 `memory_active`（避免存在同行 baseline+exception 时再次打开库触发 `IntegrityError`）；
   2. 保持过程性问题与无关话题拦截（如无个人回忆线索且不含冲突属性的程序性提问不召回、低置信无实体泛化问法不命中）、作用域与有效期隔离，以及遗忘和被覆盖旧版本绝不复活；同步更新 `agent/skills/memory-and-profile/SKILL.md`，并新增覆盖多组纯合成近义问法、同名/低置信歧义、遗忘不复活与 `新对话` 生产同款入口的回归测试 `tests/test_memory_recall_synonyms.py`（未改动/部署线上服务）。
+
+- **记忆拒绝与字面值意图门控修复（PA-QA-MEM-INTENT）**：
+  1. 新增 `memory_ops.memory_lookup_suppressed()`（仅按分句级禁用词精确识别如「不要查记忆」「别查我的记忆」，绝不误伤「别联网、查记忆」「不改设置、不留下长期记忆」），并在 `memory_tool.context_path()` 与 `agent_runtime.build_blocks()` 中同时清空首包 `records` 与隐藏 `core`（且不提前推进 `memory_revision` 以免影响下一轮正常记忆注入）；
+  2. 为 `memory_ops._retrieval_score()` 中的 `value` 字面值匹配与词尾重叠分支加上召回意图门控：翻译/起名/创作/解释/关卡标题评估等无关任务即使借用同一字面值也不再自动召回 `records`，而明确个人回忆或 `memory` 工具显式查询仍直接命中；补充首包非 `core` 回归与正常「别联网、查记忆」正向回归（未改动/部署线上服务）。
