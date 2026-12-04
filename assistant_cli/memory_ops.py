@@ -298,20 +298,25 @@ def _retrieval_score(query,row):
     return 0
 
 
-def search(db,*,scope,query,now,limit=8):
+def search(db,*,scope,query,now,limit=8,offset=0,since=None,until=None):
     rows=db.execute("""SELECT * FROM memory WHERE scope=? AND since<=? AND (superseded IS NULL OR superseded>?)
         AND (expires IS NULL OR expires>?)""",(scope,now,now,now)).fetchall()
     rows=effective_rows(rows,now)
     ranked=[]
     for row in rows:
-        score=_retrieval_score(query,row)
+        if since is not None and row["since"] < int(since):
+            continue
+        if until is not None and row["since"] > int(until):
+            continue
+        score=_retrieval_score(query,row) if (query or "").strip() else 10
         if score:
             ranked.append((score,row["since"],row["id"],row))
     ranked.sort(reverse=True)
-    if ranked and ranked[0][0]>=50:
+    if (query or "").strip() and ranked and ranked[0][0]>=50:
         ranked=[item for item in ranked if item[0]>=40]
+    start=max(0,int(offset or 0))
     fields=("id","kind","key","value","source","since","valid_from","valid_to","record_role","assertion","source_message_id")
-    return [{k:r[k] for k in fields} for *_,r in ranked[:limit]]
+    return [{k:r[k] for k in fields} for *_,r in ranked[start:start+int(limit)]]
 
 
 def core_memory_rows(db,*,scope,now,limit=24):

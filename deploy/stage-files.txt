@@ -289,3 +289,4 @@ tests/test_outbound_bus.py
 assistant_cli/ops_broker.py
 deploy/systemd/pa-ops-broker.service
 tests/test_ops_broker.py
+tests/test_dynamic_runtime.py

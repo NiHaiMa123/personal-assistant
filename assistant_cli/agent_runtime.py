@@ -24,7 +24,8 @@ import time
 import tomllib
 from uuid import uuid4
 
-from . import qq_images, qq_public_subtitles, session_ledger, task_process
+from datetime import datetime
+from . import ops_broker, qq_images, qq_public_subtitles, session_ledger, task_process
 from .dev_session import AcpClient, AcpError, redact
 from .provider_print import PrintProviderClient
 from .owner_mcp_server import acp_server_config
@@ -40,9 +41,29 @@ CLASSIFY_KINDS = {"supplement", "question", "new_task", "unclear"}
 SKILL_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 
+def runtime_policy():
+    policy = ops_broker.read_policy()
+    if "PA_FAST_ACK_WAIT" in os.environ:
+        try:
+            policy["fast_ack_wait"] = float(os.environ["PA_FAST_ACK_WAIT"])
+        except ValueError:
+            pass
+    return policy
+
+
+def estimate_tokens(value):
+    if not value:
+        return 0
+    return max(1, len(str(value).encode("utf-8")) // 3)
+
+
 def fast_ack_wait():
     try:
-        return max(0.0, min(20.0, float(os.environ.get("PA_FAST_ACK_WAIT", FAST_ACK_WAIT))))
+        if "PA_FAST_ACK_WAIT" in os.environ:
+            return max(0.0, min(20.0, float(os.environ["PA_FAST_ACK_WAIT"])))
+        if FAST_ACK_WAIT != 6.0:
+            return max(0.0, min(20.0, float(FAST_ACK_WAIT)))
+        return max(0.0, min(20.0, float(runtime_policy().get("fast_ack_wait", FAST_ACK_WAIT))))
     except (TypeError, ValueError):
         return FAST_ACK_WAIT
 
@@ -168,6 +189,7 @@ class NativeSession:
         self.buffer = ""
         self.broken = False
         self.steps_sink = None
+        self.last_activity = time.monotonic()
 
     def data_home(self):
         return self.runtime.state / "provider" / self.qq_session / self.role
@@ -199,7 +221,10 @@ class NativeSession:
             if isinstance(text, str) and text:
                 with self.lock:
                     self.buffer = (self.buffer + text)[-12000:]
+                    self.last_activity = time.monotonic()
         elif kind in ("tool_call", "tool_call_update"):
+            with self.lock:
+                self.last_activity = time.monotonic()
             sink = self.steps_sink
             status = update.get("status")
             if sink and status in ("completed", "failed"):
@@ -342,6 +367,7 @@ class NativeSession:
             generation = self.generation
             self.in_flight += 1
             self.buffer = ""
+            self.last_activity = time.monotonic()
         try:
             _, pending = self.client.request("session/prompt", {
                 "sessionId": self.native_id, "prompt": blocks})
@@ -402,8 +428,8 @@ class NativeSession:
         except (ProcessLookupError, PermissionError, OSError):
             pass
 
-    def wait_chain(self, entry, deadline):
-        """Wait until no prompt generation is in flight; steered prompts extend the chain."""
+    def wait_chain(self, entry, deadline, *, idle_timeout=None, max_deadline=None):
+        """Wait until no prompt generation is in flight; active tools extend idle deadline."""
         while True:
             with self.lock:
                 if self.in_flight == 0:
@@ -411,6 +437,7 @@ class NativeSession:
                 if self.broken:
                     return False
                 generation = self.generation
+                last_active = self.last_activity
             if entry.get("cancelled"):
                 since = entry.get("cancel_at", time.monotonic())
                 if time.monotonic() - since > 4:
@@ -421,7 +448,13 @@ class NativeSession:
             # A paused process may intentionally outlive the original deadline.
             # Resume adds that full pause to the deadline before clearing the flag.
             if not entry.get("paused") and not entry.get("cancelled"):
-                if time.monotonic() > deadline + entry.get("pause_extension", 0):
+                ext = entry.get("pause_extension", 0)
+                if idle_timeout is not None:
+                    cap = (max_deadline if max_deadline is not None else deadline) + ext
+                    effective = min(cap, last_active + float(idle_timeout) + ext)
+                else:
+                    effective = deadline + ext
+                if time.monotonic() > effective:
                     return False
             with self.lock:
                 self.cond.wait(0.4)
@@ -488,6 +521,8 @@ class Runtime:
                 db.execute("ALTER TABLE native_session ADD COLUMN forget_version INTEGER")
             if "memory_revision" not in native_columns:
                 db.execute("ALTER TABLE native_session ADD COLUMN memory_revision INTEGER")
+            if "est_tokens" not in native_columns:
+                db.execute("ALTER TABLE native_session ADD COLUMN est_tokens INTEGER NOT NULL DEFAULT 0")
             db.execute("""CREATE TABLE IF NOT EXISTS session_note(
                 id INTEGER PRIMARY KEY, session TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL)""")
             db.execute("""UPDATE turn SET state='done',answer='服务在执行中重启，结果待核对。'
@@ -562,6 +597,47 @@ class Runtime:
                 ON CONFLICT(session,role) DO UPDATE SET native_id=excluded.native_id,
                 primed=excluded.primed,invalidated=excluded.invalidated,updated=excluded.updated""",
                        (session, role, native_id, int(primed), int(invalidated), int(time.time())))
+
+    def mark_est_tokens(self, session, role, delta, *, reset=False):
+        with closing(self.db()) as db, db:
+            if reset:
+                db.execute("UPDATE native_session SET est_tokens=0 WHERE session=? AND role=?", (session, role))
+            else:
+                db.execute("UPDATE native_session SET est_tokens=COALESCE(est_tokens,0)+? WHERE session=? AND role=?",
+                           (max(0, int(delta)), session, role))
+
+    def compact_session(self, session, workspace, *, exclusions=None):
+        """Summarize recent non-forgotten turns into workspace notes and reset native session."""
+        exclusions = exclusions if isinstance(exclusions, dict) else {}
+        source_ex = {str(x) for x in exclusions.get("source_message_ids", []) if x}
+        frag_ex = [x.get("text") for x in exclusions.get("fragments", []) if isinstance(x, dict) and x.get("text")]
+        with closing(self.db()) as db:
+            rows = db.execute("""SELECT message,answer,message_id,created FROM turn
+                WHERE session=? AND state='done' ORDER BY id DESC LIMIT 20""", (session,)).fetchall()
+        snippets = []
+        for r in reversed(rows):
+            mid = r["message_id"] or ""
+            if mid and mid in source_ex:
+                continue
+            msg = (r["message"] or "").strip()
+            ans = (r["answer"] or "").strip()
+            if not msg and not ans:
+                continue
+            if any(f in msg or f in ans for f in frag_ex):
+                continue
+            snippets.append(f"- 问：{msg[:120]} → 答：{ans[:180]}")
+        notes_dir = Path(workspace) / "notes"
+        notes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handoff = notes_dir / "session-handoff.md"
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        body = f"# 会话自动压缩交接（{stamp}）\n\n" + ("\n".join(snippets[-12:]) if snippets else "- 上下文接近阈值，已刷新原生会话。") + "\n"
+        handoff.write_text(body[:4000], encoding="utf-8")
+        with closing(self.db()) as db, db:
+            db.execute("INSERT INTO session_note(session,note,created) VALUES(?,?,?)",
+                       (session, "会话上下文已自动压缩并写入 notes/session-handoff.md", int(time.time())))
+        self.native(session, "exec").invalidate()
+        self.mark_est_tokens(session, "exec", 0, reset=True)
+        return {"status": "compacted", "lines": len(snippets), "path": str(handoff)}
 
     def native(self, session, role):
         key = (session, role)
@@ -706,13 +782,22 @@ class Runtime:
             ctx = {}
         memory = ctx.get("memory") if isinstance(ctx, dict) else None
         forget_version = memory.get("forget_version") if isinstance(memory, dict) else None
+        pol = runtime_policy()
         native = self.native(session, "exec")
+        stored = self.native_row(session, "exec")
         if forget_version is not None:
-            stored = self.native_row(session, "exec")
             if stored and stored["native_id"] and not stored["invalidated"] \
                     and stored["forget_version"] is not None \
                     and int(forget_version) != int(stored["forget_version"] or 0):
                 native.invalidate()
+                self.mark_est_tokens(session, "exec", 0, reset=True)
+                stored = self.native_row(session, "exec")
+        if stored and stored["native_id"] and not stored["invalidated"]:
+            est_tokens = int(stored["est_tokens"] or 0) if "est_tokens" in stored.keys() else 0
+            threshold = int(int(pol.get("context_window_tokens", 262144)) * float(pol.get("compaction_ratio", 0.60)))
+            if est_tokens >= threshold > 0:
+                exclusions = ctx.get("history_exclusions") if isinstance(ctx, dict) else None
+                self.compact_session(session, workspace, exclusions=exclusions)
         native.ensure()
         if forget_version is not None:
             self.mark_forget_version(session, "exec", forget_version)
@@ -744,9 +829,14 @@ class Runtime:
         try:
             blocks = self.build_blocks(row, ctx, workspace, native, task_id)
             native.prompt_async(blocks)
-            deadline = time.monotonic() + TURN_LIMIT
-            drained = native.wait_chain(entry, deadline)
+            idle_timeout = int(pol.get("idle_timeout", 300))
+            max_limit = int(pol.get("turn_max_limit", TURN_LIMIT))
+            now_mono = time.monotonic()
+            drained = native.wait_chain(entry, now_mono + idle_timeout,
+                                        idle_timeout=idle_timeout, max_deadline=now_mono + max_limit)
             text = native.text()
+            prompt_text = " ".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+            self.mark_est_tokens(session, "exec", estimate_tokens(prompt_text) + estimate_tokens(text))
             stop = finish_state["stop"]
             if entry.get("cancelled"):
                 with closing(self.ledger()) as ledger:
@@ -811,10 +901,19 @@ class Runtime:
                 self.mark_memory_revision(session, "exec", memory_revision)
         parts.append("本轮观测与已有出处：\n" + json.dumps(display_ctx, ensure_ascii=False))
         with closing(self.db()) as db:
-            notes = db.execute("SELECT note FROM session_note WHERE session=? ORDER BY id DESC LIMIT 6",
-                               (session,)).fetchall()
-        if notes:
-            parts.append("最近单独回复与主动外发记录：\n" + "\n".join("· " + n["note"] for n in reversed(notes)))
+            raw_notes = db.execute("SELECT note FROM session_note WHERE session=? ORDER BY id DESC LIMIT 30",
+                                   (session,)).fetchall()
+        budgeted_notes = []
+        notes_bytes = 0
+        for n in raw_notes:
+            line = "· " + n["note"]
+            cost = len(line.encode("utf-8")) + 1
+            if budgeted_notes and notes_bytes + cost > 1800:
+                break
+            budgeted_notes.append(line)
+            notes_bytes += cost
+        if budgeted_notes:
+            parts.append("最近单独回复与主动外发记录：\n" + "\n".join(reversed(budgeted_notes)))
         briefing = ""
         try:
             with closing(self.ledger()) as ledger:
@@ -825,27 +924,27 @@ class Runtime:
             parts.append("未完成任务账本（继续前先核对文件、步骤与回执，已确认的步骤不要重做）：\n" + briefing)
         workspace_index = []
         notes_index = []
-        for base, dirs, files in os.walk(workspace):
-            depth = len(Path(base).relative_to(workspace).parts)
-            if depth >= 2:
-                dirs[:] = []
-                continue
-            dirs[:] = sorted(d for d in dirs if not d.startswith(".git"))[:12]
-            for name in sorted(files)[:20]:
+        notes_dir = Path(workspace) / "notes"
+        if notes_dir.is_dir():
+            for item in sorted(notes_dir.glob("*.md"))[:30]:
                 try:
-                    item = Path(base) / name
-                    entry = {"path": str(item.relative_to(workspace)), "bytes": item.stat().st_size,
-                             "mtime": int(item.stat().st_mtime)}
-                    if entry["path"].startswith("notes/") and name.endswith(".md") and item.stat().st_size <= 65536:
+                    if item.stat().st_size <= 65536:
                         excerpt = " ".join(item.read_text(encoding="utf-8", errors="replace")[:700].split())
-                        entry["excerpt"] = excerpt[:500]
-                        notes_index.append(entry)
-                    else:
-                        workspace_index.append(entry)
+                        notes_index.append({"path": "notes/" + item.name, "bytes": item.stat().st_size,
+                                            "mtime": int(item.stat().st_mtime), "excerpt": excerpt[:500]})
                 except (OSError, UnicodeError):
                     pass
-            if len(notes_index) + len(workspace_index) >= 80:
-                break
+        try:
+            for item in sorted(Path(workspace).iterdir(), key=lambda p: p.name)[:50]:
+                if item.name.startswith(".git"):
+                    continue
+                if item.is_dir():
+                    workspace_index.append({"path": item.name + "/", "kind": "dir"})
+                elif item.is_file():
+                    workspace_index.append({"path": item.name, "bytes": item.stat().st_size,
+                                            "mtime": int(item.stat().st_mtime)})
+        except OSError:
+            pass
         workspace_index = (notes_index + workspace_index)[:80]
         parts.append("工作区索引（notes/*.md 是长期工作笔记，优先阅读并按需更新）：\n" + json.dumps(workspace_index, ensure_ascii=False))
         parts.append(f"当前任务编号 {task_id}，修订 1。产物登记和文件交付前必须核对修订。")

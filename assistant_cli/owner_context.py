@@ -40,9 +40,20 @@ def task_packet(path, now=None, limit=20):
         db.close()
 
 
-def profile_packet(path, scope, now=None, limit=8, max_bytes=1800):
+def _budget(explicit, default):
+    if explicit is not None:
+        return int(explicit)
+    try:
+        from . import ops_broker
+        return int(ops_broker.read_policy().get("memory_budget_bytes", default))
+    except Exception:
+        return default
+
+
+def profile_packet(path, scope, now=None, limit=24, max_bytes=None):
     """Return confirmed owner profile entries; the caller never supplies another scope."""
     now = int(time.time()) if now is None else int(now)
+    max_bytes = _budget(max_bytes, 2400)
     db = _connect_readonly(path)
     if db is None:
         return {"available": False, "entries": []}
@@ -66,9 +77,10 @@ def profile_packet(path, scope, now=None, limit=8, max_bytes=1800):
     finally:
         db.close()
 
-def core_memory_packet(path, scope, now=None, max_bytes=2200):
+def core_memory_packet(path, scope, now=None, max_bytes=None):
     """Compact active owner memory for priming; never includes forgotten rows."""
     now = int(time.time()) if now is None else int(now)
+    max_bytes = _budget(max_bytes, 2400)
     db = _connect_readonly(path)
     if db is None:
         return {"available": False, "entries": [], "bytes": 0}

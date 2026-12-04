@@ -57,7 +57,7 @@ STRING = {"type": "string"}
 INTEGER = {"type": "integer"}
 TIME = {"type": ["integer", "string"]}
 MEMORY = action_schema({"query", "write", "forget", "extract"}, {
-    "query": STRING, "limit": INTEGER, "at": TIME, "kind": STRING, "key": STRING, "value": STRING,
+    "query": STRING, "limit": INTEGER, "offset": INTEGER, "since": TIME, "until": TIME, "at": TIME, "kind": STRING, "key": STRING, "value": STRING,
     "role": {"type": "string", "enum": ["baseline", "exception"]}, "valid_from": TIME, "valid_to": TIME,
     "source_message_id": STRING, "assertion": {"type": "string", "enum": ["owner_statement", "assistant_inference"]},
     "record_ids": {"type": "array", "items": INTEGER, "maxItems": 20}, "fragment": STRING})

@@ -267,3 +267,5 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 - **第三阶段里程碑 1（2026-12-04 15:31:30 CST）**：实现统一主动外发总线 `assistant_cli/outbound_bus.py` 与 `qq_delivery.py` 集成，打通 `schedule_runner`、`reminder_delivery`、`qq_follow_send`、`qq_digest` 与文件交付的自动上下文回写（经 `qq_chat` `outbound-feedback` → `Runtime.record_outbound` 归档进 `session_note` 与 `turns.sqlite`，严格按 `forget_version` 脱敏）及接收网关 `pa-qq` 健康检查与单次自愈提示；全量 403 项 unittest 与 manifest（288 文件）全部通过，未发 QQ 测试消息。
 
 - **第三阶段里程碑 2（2026-12-04 15:37:55 CST）**：实现受控运维代理 `assistant_cli/ops_broker.py` 与 `deploy/systemd/pa-ops-broker.service`（`SO_PEERCRED` 鉴权，只读健康检查、`/var/lib/pa-ops/jobs.json` 统一后台任务控制、`/var/lib/pa-ops/policy.json` 动态策略），解除 `qq_chat.py` 中 `profile` 只读限制（支持本人要求的版本化写入与遗忘）和 `project-control` 字面口令墙（保留 `/stop` 硬急停与精确口令兼容），同步暴露 `host`/`jobs`/`policy` 至 `owner_tools`、`owner_mcp_server` 与对应 Skill；23 项专项与 manifest（291 文件）全部通过。
+
+- **第三阶段里程碑 3（2026-12-04 16:17:11 CST）**：实现动态上下文预算与运行期全面去硬编码：// 支持  与  游标分页； 按  动态策略预算构建 profile 与核心记忆包； 新增活跃心跳续期 （替代固定 deadline 超时）、动态 、 估算与超阈值主动压缩 （生成严格尊重遗忘版本的  并重建原生会话），并改用预算制  与轻量化工作区目录索引；36 项专项与 manifest（292 文件）全部通过。

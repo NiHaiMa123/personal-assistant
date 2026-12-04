@@ -41,12 +41,16 @@ def execute(db,session,scope,raw,now=None):
     if not isinstance(data,dict) or data.get("action") not in ACTIONS: raise ValueError("unsupported memory action")
     action=data["action"]
     if action=="query":
-        if set(data)-{"action","query","limit","at"}: raise ValueError("invalid memory query fields")
+        if set(data)-{"action","query","limit","offset","since","until","at"}: raise ValueError("invalid memory query fields")
         limit=data.get("limit",8)
-        if type(limit) is not int or not 1<=limit<=12: raise ValueError("invalid memory query limit")
+        offset=data.get("offset",0)
+        if type(limit) is not int or not 1<=limit<=50: raise ValueError("invalid memory query limit")
+        if type(offset) is not int or offset<0: raise ValueError("invalid memory query offset")
         at=parse_time(data.get("at"),now) or now
-        rows=search(db,scope=scope,query=str(data.get("query",""))[:500],now=at,limit=limit)
-        return {"status":"ok","scope":scope,"at":at,**_records_payload(rows),**revision_state(db,scope)}
+        since=parse_time(data.get("since"),now)
+        until=parse_time(data.get("until"),now)
+        rows=search(db,scope=scope,query=str(data.get("query",""))[:500],now=at,limit=limit,offset=offset,since=since,until=until)
+        return {"status":"ok","scope":scope,"at":at,"offset":offset,**_records_payload(rows),**revision_state(db,scope)}
     if action=="extract":
         return extract_one(db,scope=scope,worker="qq-"+session[:12],now=now)
     if action=="write":
