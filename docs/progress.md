@@ -227,3 +227,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 ### 后台 Devin Goal：阻止把取消当作暂停（12 月 3 日）
 
 独立测试终端以真实 Devin CLI v3000.15.14 运行一次无害的慢命令。明确看到 `Goal running` 后，Ctrl+C 取消了执行中的命令，界面回到 `Canceled. What should Devin do?`，没有进入 `Goal paused`，也没有可核实的 Goal ID。没有误发 `/goal resume`。因此现网观察服务已加保护：不会再把中断发送当作暂停，也不会自动恢复身份未证实的后台 Goal。12 项控制状态复验通过，排队和状态观察未修改；仅重启观察服务，正式 Devin 和终端进程保持原样。已验收的 QQ 助手对话轮次暂停不受影响。后台 Goal 真正的同任务停止与继续仍待实现和验收，未合并依赖屏幕猜测身份的候选代码。
+
+### 里程碑 1：统一核心发布收口（12 月 4 日，北京时间）
+
+首次实机切换 `19810dc` 时暴露发布目录沿用 0700 权限、owner-agent 不能进入工作目录，且回滚路径未清理 start-limit；已在 `5075318` 修复为发布树递归 `u=rwX,go=rX`、用三个服务账号做读检查，并在重启前清理核心单元失败状态。最终 `deploy/deploy-core-release.sh 5075318f299cf4c11d2a69ca24deba32e30225aa` 在不可变源码导出中跑完 **347 项 unittest 通过**后完成切换：`pa-owner-agent`、`pa-qq-chat`、`pa-qq-delivery` 的 WorkingDirectory 均为 `/opt/pa-core-releases/5075318f299cf4c11d2a69ca24deba32e30225aa`，四核心单元（含 `pa-qq`）全部 active，`pa-qq` 可看到 owner/chat 两个 Unix socket，当前 QQ 网关日志确认 `QQ gateway connected`。六个单文件热修 drop-in 已移除，历史 fixture 失败单元为 not-found，误建 `ledger.sqlite?mode=ro` 不存在；保留 `/var/lib/pa-*` 数据、凭证、绑定、定时器及 owner-agent/project-goal/review-store 三个非本轮清理 drop-in。未向 QQ 发送任何测试消息。
