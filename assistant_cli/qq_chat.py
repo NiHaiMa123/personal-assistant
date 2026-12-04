@@ -16,6 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
+from . import watcher_tool
 from . import daily_brief, dev_session, knowledge_answer, knowledge_public, knowledge_replay, knowledge_terms, project_requests, reminder_tool, reminder_echo, knowledge_tool, location_tool, reset_tool, ops_tool, follow_tool, follow_delivery, project_control, owner_context, memory_tool, memory_extractor, schedule_tool, ops_broker, profile
 from .backup import on_recovery_hold
 from .devin_canary import DevinEvidenceCLI, RateLimited
@@ -130,6 +131,7 @@ class Conversation:
         self.agent_socket = os.environ.get("PA_OWNER_AGENT_SOCKET")
         self.task_db = os.environ.get("PA_TASK_DB", "/var/lib/pa-tasks/tasks.sqlite")
         self.schedule_db = os.environ.get("PA_SCHEDULE_DB", "/var/lib/pa-qq-chat/schedules.sqlite")
+        self.watcher_db = os.environ.get("PA_WATCHER_DB", str(Path(self.schedule_db).with_name("watchers.sqlite")))
         self.memory_db = os.environ.get("PA_MEMORY_DB", "/var/lib/pa-qq-memory/assistant.sqlite")
         self.profile_db = os.environ.get("PA_PROFILE_DB", "/var/lib/pa-qq-memory/profile.sqlite3")
         self.owner_scope = os.environ.get("PA_MEMORY_SCOPE", "personal-assistant")
@@ -372,6 +374,11 @@ class Conversation:
                 return json.dumps(schedule_tool.execute_path(self.schedule_db, session, text), ensure_ascii=False)
             except (ValueError, sqlite3.Error, OSError) as exc:
                 return "调度操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
+        if name == "watch":
+            try:
+                return json.dumps(watcher_tool.execute_path(self.watcher_db, session, text), ensure_ascii=False)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                return "监控操作未执行：" + (str(exc) if type(exc) is ValueError else type(exc).__name__)
         if name == "reminders":
             try:
                 try:

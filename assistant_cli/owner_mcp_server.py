@@ -113,6 +113,10 @@ TOOLS = [
          "context_window_tokens": INTEGER, "memory_budget_bytes": INTEGER,
          "idle_timeout": INTEGER, "turn_max_limit": INTEGER,
          "swap_fault_mib": INTEGER, "qq_grace_seconds": INTEGER})),
+    ("watch", "Subscribe, pause, update, mute, remove, or check dynamic release/web/JSON watchers", action_schema(
+        {"add", "list", "update", "pause", "resume", "mute", "remove", "check"},
+        {"id": STRING, "name": STRING, "kind": {"type": "string", "enum": ["github_release", "webpage_diff", "json_feed"]},
+         "target": STRING, "interval_minutes": INTEGER, "rule": STRING, "mute_minutes": INTEGER, "until": TIME, "status": STRING})),
 ]
 ALIASES = {"project_control": "project-control", "project_message": "project-message"}
 

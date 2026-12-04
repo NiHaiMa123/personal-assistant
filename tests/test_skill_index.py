@@ -14,6 +14,7 @@ EXPECTED = [
     "resets-and-subtitles",
     "file-delivery-and-workspace",
     "project-goal-and-ops",
+    "dynamic-watchers",
 ]
 
 

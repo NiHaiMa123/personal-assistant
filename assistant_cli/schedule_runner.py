@@ -177,7 +177,8 @@ def execute_claim(db, claim, endpoint, *, sender=None, timeout=420, ledger_path=
 
 
 def run_once(db_path, endpoint=DEFAULT_SOCKET, *, now=None, limit=schedules.CLAIM_BATCH_LIMIT,
-             dry_run=False, sender=None, timeout=420, ledger_path=None, chat_socket=None, gateway=None):
+             dry_run=False, sender=None, timeout=420, ledger_path=None, chat_socket=None, gateway=None,
+             watcher_db=None, watcher_fetcher=None):
     now = int(time.time()) if now is None else int(now)
     with closing(schedules.connect(db_path)) as db:
         if dry_run:
@@ -193,7 +194,14 @@ def run_once(db_path, endpoint=DEFAULT_SOCKET, *, now=None, limit=schedules.CLAI
         for claim in claims:
             result = execute_claim(db, claim, endpoint, sender=sender, timeout=timeout, ledger_path=ledger_path, chat_socket=chat_socket, gateway=gateway)
             counts[result] = counts.get(result, 0) + 1
-        return counts
+    if watcher_db is not None and Path(watcher_db).exists():
+        from . import watchers
+        with closing(watchers.connect(watcher_db)) as wdb:
+            counts["watchers"] = watchers.check_due(
+                wdb, now=now, fetcher=watcher_fetcher, sender=sender,
+                ledger_path=ledger_path, chat_socket=chat_socket, gateway=gateway,
+            )
+    return counts
 
 
 def main(argv=None):
@@ -207,6 +215,7 @@ def main(argv=None):
                         help="send owner-c2c schedule notifications through the bound QQ owner channel")
     parser.add_argument("--chat-socket", default=os.environ.get("PA_OWNER_TOOLS_SOCKET"))
     parser.add_argument("--ledger", default=os.environ.get("PA_DELIVERY_LEDGER"))
+    parser.add_argument("--watcher-db", default=os.environ.get("PA_WATCHER_DB"))
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         parser.error("run under the schedule service account")
@@ -215,7 +224,7 @@ def main(argv=None):
         sender = load_qq_sender()
     counts = run_once(args.db, args.socket, limit=args.limit, dry_run=args.dry_run,
                       sender=sender, timeout=args.timeout, ledger_path=args.ledger,
-                      chat_socket=args.chat_socket)
+                      chat_socket=args.chat_socket, watcher_db=args.watcher_db)
     print("owner schedules " + json.dumps(counts, ensure_ascii=False, separators=(",", ":")), flush=True)
     return 0
 

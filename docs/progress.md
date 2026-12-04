@@ -268,4 +268,6 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
 
 - **第三阶段里程碑 2（2026-12-04 15:37:55 CST）**：实现受控运维代理 `assistant_cli/ops_broker.py` 与 `deploy/systemd/pa-ops-broker.service`（`SO_PEERCRED` 鉴权，只读健康检查、`/var/lib/pa-ops/jobs.json` 统一后台任务控制、`/var/lib/pa-ops/policy.json` 动态策略），解除 `qq_chat.py` 中 `profile` 只读限制（支持本人要求的版本化写入与遗忘）和 `project-control` 字面口令墙（保留 `/stop` 硬急停与精确口令兼容），同步暴露 `host`/`jobs`/`policy` 至 `owner_tools`、`owner_mcp_server` 与对应 Skill；23 项专项与 manifest（291 文件）全部通过。
 
-- **第三阶段里程碑 3（2026-12-04 16:17:11 CST）**：实现动态上下文预算与运行期全面去硬编码：// 支持  与  游标分页； 按  动态策略预算构建 profile 与核心记忆包； 新增活跃心跳续期 （替代固定 deadline 超时）、动态 、 估算与超阈值主动压缩 （生成严格尊重遗忘版本的  并重建原生会话），并改用预算制  与轻量化工作区目录索引；36 项专项与 manifest（292 文件）全部通过。
+- **第三阶段里程碑 3（2026-12-04 16:17:11 CST）**：实现动态上下文预算与运行期全面去硬编码：`memory_ops`/`memory_tool`/`owner_mcp_server` 支持 `offset` 与 `since/until` 游标分页；`owner_context` 按 `ops_broker` 动态策略预算构建 profile 与核心记忆包；`agent_runtime` 新增活跃心跳续期 `wait_chain`（替代固定 deadline 超时）、动态 `fast_ack_wait`、`est_tokens` 估算与超阈值主动压缩 `compact_session`（生成严格尊重遗忘版本的 `notes/session-handoff.md` 并重建原生会话），并改用预算制 `session_note` 与轻量化工作区目录索引；36 项专项与 manifest（292 文件）全部通过。
+
+- **第三阶段里程碑 4（2026-12-04 16:22:06 CST）**：实现通用动态订阅监控引擎 `assistant_cli/watchers.py` 与工具入口 `assistant_cli/watcher_tool.py`，支持 `github_release`、`webpage_diff`（严格 HTTPS 与私网/回环/元数据 SSRF 防护）、`json_feed` 三类动态关注源及首次静默建基线、变更推送经统一外发总线并自动回写主脑上下文、尊重全局与单项 `mute_until` 静音策略；已接入 `qq_chat`、`owner_tools`、`owner_mcp_server`、`schedule_runner`（`--watcher-db`）及 `agent/skills/dynamic-watchers/SKILL.md`；15 项专项（含 SSRF 拦截、基线/变更/静音/调度联动假 HTTP 测试）与 manifest（296 文件）全部通过。
