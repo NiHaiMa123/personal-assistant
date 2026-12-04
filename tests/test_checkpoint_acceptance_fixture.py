@@ -93,6 +93,57 @@ class BackgroundStatusDisambiguationTests(unittest.TestCase):
         self.assertEqual(report["unrelated_order_state"], "queued")
         self.assertEqual(report["step_runs"], {"step-1-prepare": 1, "step-2-verify": 1, "step-3-finalize": 1})
 
+    def test_disabled_service_never_claims_empty_when_queue_missing_or_unreadable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_dir = root / "missing-goal-dir"
+            disabled_svc = {"status": "ok", "unit": "pa-project-goal.service",
+                            "active_state": "inactive", "enabled_state": "disabled"}
+
+            with patch.dict(os.environ, {"PA_PROJECT_GOAL_DIR": str(missing_dir)}), \
+                 patch.object(qq_chat.ops_broker, "exchange_broker", return_value=disabled_svc):
+                # 1. Missing queue path (None or nonexistent file)
+                for bad_inbox in (None, root / "does-not-exist.sqlite"):
+                    c = self._conv(root, inbox=bad_inbox)
+                    reply = c.reply("a" * 64, "后台任务状态")
+                    self.assertEqual(reply, "后台工单监督服务（pa-project-goal）当前未启用，暂时无法核对队列。")
+                    self.assertNotIn("没有待处理", reply)
+
+                # 2. Corrupt file (SQLite error) & missing owner_request table
+                corrupt = root / "corrupt.sqlite"
+                corrupt.write_bytes(b"not a sqlite database")
+                reply_corrupt = self._conv(root, inbox=corrupt).reply("a" * 64, "后台任务状态")
+                self.assertEqual(reply_corrupt, "后台工单监督服务（pa-project-goal）当前未启用，暂时无法核对队列。")
+
+                no_table = root / "empty_schema.sqlite"
+                sqlite3.connect(no_table).close()
+                reply_notbl = self._conv(root, inbox=no_table).reply("a" * 64, "后台任务状态")
+                self.assertEqual(reply_notbl, "后台工单监督服务（pa-project-goal）当前未启用，暂时无法核对队列。")
+
+                # 3. PermissionError when inspecting inbox path -> stays unknown, never expands permissions
+                with patch("assistant_cli.qq_chat.Path.is_file", side_effect=PermissionError("denied")):
+                    reply_perm = self._conv(root, inbox=root / "secret.sqlite").reply("a" * 64, "后台任务状态")
+                    self.assertEqual(reply_perm, "后台工单监督服务（pa-project-goal）当前未启用，暂时无法核对队列。")
+
+                # 4. Valid DB with only historical 'done' rows -> explicitly confirmed empty
+                inbox = root / "valid_inbox.sqlite"
+                ident_done = project_requests.submit(inbox, "a" * 64, "SECRET_ORIG", "SECRET_TASK_BODY")
+                with sqlite3.connect(inbox) as qdb:
+                    qdb.execute("UPDATE owner_request SET state='done' WHERE id=?", (ident_done,))
+                    qdb.commit()
+                reply_empty = self._conv(root, inbox=inbox).reply("a" * 64, "后台任务状态")
+                self.assertEqual(reply_empty, "后台工单监督服务（pa-project-goal）当前未启用，且没有待处理或暂停中的后台工单。")
+
+                # 5. Valid DB with queued + checkpoint_paused backlog -> aggregate count only, no body text
+                project_requests.submit(inbox, "a" * 64, "SECRET_ORIG_Q", "SECRET_TASK_Q")
+                ident_cp = project_requests.submit(inbox, "a" * 64, "SECRET_ORIG_P", "SECRET_TASK_P")
+                with sqlite3.connect(inbox) as qdb:
+                    qdb.execute("UPDATE owner_request SET state='checkpoint_paused' WHERE id=?", (ident_cp,))
+                    qdb.commit()
+                reply_backlog = self._conv(root, inbox=inbox).reply("a" * 64, "后台任务状态")
+                self.assertIn("2 条待处理或暂停工单", reply_backlog)
+                self.assertNotIn("SECRET_", reply_backlog)
+
 
 if __name__ == "__main__":
     unittest.main()

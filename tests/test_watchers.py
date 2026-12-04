@@ -144,3 +144,69 @@ class DynamicWatcherTests(unittest.TestCase):
             self.assertEqual(len(sent), 1)
             removed = watcher_tool.execute_path(wdb, "a" * 64, json.dumps({"action": "remove", "id": wid}))
             self.assertEqual(removed["status"], "removed")
+
+    def test_oneshot_synthetic_timestamp_watcher_fires_once_and_cleans_up_without_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wdb = root / "watchers.sqlite"
+            ledger = root / "ledger.sqlite"
+            policy = root / "policy.json"
+            policy.write_text(json.dumps({"mute_until": {}}), encoding="utf-8")
+            sent = []
+            ts_values = iter([
+                '{"synthetic_ts":"2026-12-04T21:00:00+08:00"}',
+                '{"synthetic_ts":"2026-12-04T21:35:00+08:00"}',
+                '{"synthetic_ts":"2026-12-04T21:35:00+08:00"}',
+            ])
+            with patch("assistant_cli.watchers.validate_public_url", side_effect=lambda u, allow_private=False: u):
+                # 1. Add one isolated watcher and capture silent initial baseline
+                added = watcher_tool.execute_path(
+                    wdb, "a" * 64,
+                    json.dumps({
+                        "action": "add",
+                        "id": "qa-ts-oneshot",
+                        "name": "合成时间戳单次验收",
+                        "kind": "json_feed",
+                        "target": "https://example.invalid/synthetic-ts.json",
+                        "rule": "synthetic_ts",
+                        "interval_minutes": 60,
+                    }),
+                    fetcher=lambda _u: next(ts_values),
+                    now=1000,
+                )
+                self.assertEqual(added["baseline"]["status"], "baseline_initialized")
+                self.assertEqual(sent, [])
+
+                # 2. One synthetic timestamp change fires exactly once via outbound_bus
+                with closing(watchers.connect(wdb)) as db:
+                    res1 = watchers.check_watcher(
+                        db, "qa-ts-oneshot",
+                        fetcher=lambda _u: next(ts_values),
+                        now=5000,
+                        sender=lambda body, _w: sent.append(body) or "rcpt-oneshot-1",
+                        ledger_path=ledger,
+                        policy_path=policy,
+                    )
+                    self.assertEqual((res1["status"], res1["delivery"]), ("changed", "sent"))
+                    self.assertEqual(len(sent), 1)
+                    self.assertIn("2026-12-04T21:35:00+08:00", sent[0])
+
+                    # 3. Same synthetic timestamp never fires a second message
+                    res2 = watchers.check_watcher(
+                        db, "qa-ts-oneshot",
+                        fetcher=lambda _u: next(ts_values),
+                        now=9000,
+                        sender=lambda body, _w: sent.append(body) or "rcpt-oneshot-2",
+                        ledger_path=ledger,
+                        policy_path=policy,
+                    )
+                    self.assertEqual(res2["status"], "unchanged")
+                    self.assertEqual(len(sent), 1)
+
+                # 4. Pause then remove leaves 0 subscriptions and no duplicates
+                self.assertEqual(watcher_tool.execute_path(wdb, "a" * 64, '{"action":"pause","id":"qa-ts-oneshot"}')["status"], "paused")
+                self.assertEqual(watcher_tool.execute_path(wdb, "a" * 64, '{"action":"remove","id":"qa-ts-oneshot"}')["status"], "removed")
+                self.assertEqual(watcher_tool.execute_path(wdb, "a" * 64, '{"action":"list"}')["watchers"], [])
+                with closing(outbound_bus.connect(ledger)) as ldb:
+                    count = ldb.execute("SELECT count(*) FROM outbound_message").fetchone()[0]
+                    self.assertEqual(count, 1)

@@ -172,10 +172,13 @@ class Conversation:
             return None
 
     def _pending_work_order_counts(self):
-        if not self.inbox or not Path(self.inbox).is_file():
+        if not self.inbox:
             return None
         try:
-            with closing(sqlite3.connect(Path(self.inbox).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            inbox_path = Path(self.inbox)
+            if not inbox_path.is_file():
+                return None
+            with closing(sqlite3.connect(inbox_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
                 rows = db.execute(
                     "SELECT state,count(*) FROM owner_request WHERE state IN ('queued','claimed','checkpoint_paused') GROUP BY state"
                 ).fetchall()
@@ -473,7 +476,9 @@ class Conversation:
             sample = result.get("sample_status")
             if isinstance(svc, dict) and svc.get("active_state") in ("inactive", "dead", "failed") \
                     and svc.get("enabled_state") in ("disabled", "masked", "not-found", "static"):
-                pending_orders = sum(orders.values()) if isinstance(orders, dict) else 0
+                if not isinstance(orders, dict):
+                    return "后台工单监督服务（pa-project-goal）当前未启用，暂时无法核对队列。"
+                pending_orders = sum(orders.values())
                 if pending_orders == 0:
                     return "后台工单监督服务（pa-project-goal）当前未启用，且没有待处理或暂停中的后台工单。"
                 return f"后台工单监督服务（pa-project-goal）当前未启用（队列中另有 {pending_orders} 条待处理或暂停工单，当前未在执行）。"

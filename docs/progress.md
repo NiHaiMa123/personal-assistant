@@ -288,3 +288,7 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
   2. `ops_broker` 新增只读 `project_goal_status`（查询 `pa-project-goal.service` 的 `active_state` / `enabled_state`）并修复 `job_status()` 对 `title`/`status=='completed'` 的读取；
   3. `qq_chat.reply()` 对「后台任务状态」与「暂停/继续后台任务」接入 `ops_broker` 与只读 `owner_request` 计数，明确区分「监督服务未启用且无工单 / 未启用但队列有积压 / 服务运行中但采样失效 / 快照过期且代理不可达」；
   4. 新增严格隔离、零副作用的检查点工单验收夹具 `tests/checkpoint_acceptance_fixture.py` 与 `tests/test_checkpoint_acceptance_fixture.py`，验证单张测试工单在步骤边界暂停、恢复后仅执行未完成步骤（第 1 步不重跑）且无关队列工单完全不受影响；仅合入 `main` 并完成全量回归，未重启/改动线上服务。
+
+- **队列不可核对精确语义与单次时间戳监控验收回归（2026-12-04 21:38:26 CST）**：
+  1. 修复 `qq_chat._pending_work_order_counts()` 与 `reply()` 在队列文件缺失、权限不足或 SQLite 异常返回 `None` 时误将 `None` 折叠成 `0` 并误报「没有待处理或暂停工单」的缺陷，改为明确返回「当前未启用，暂时无法核对队列」（仅在只读聚合查询成功且确实为 0 时才确认空队列，不扩大任何 systemd/文件权限，不读工单正文）；
+  2. 补充缺库、`PermissionError`、坏库/缺表、历史已完结空库与积压工单回归，以及可停、只发一次、仅含合成时间戳并彻底清理的 `watchers` 单次验收测试。
