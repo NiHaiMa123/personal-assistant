@@ -282,3 +282,9 @@ VPS 开发工作区和 GitHub 默认分支统一使用 main。每完成一项就
   3. `deploy/deploy-core-release.sh` 纳入 `pa-qq-history-review.service`（替换 `94f10d99` 旧目录，确保现网启用 `include_manual=False` 人工字幕隔离），并新增 `--no-gateway` 以支持不触碰 `pa-qq` 网关与数据库的最小可回滚发布。
 
 - **完成态时序竞态修复（2026-12-04 21:07:38 CST）**：修复 `agent_runtime.NativeSession._wait_prompt()` 先扣减 `in_flight` 并唤醒 `wait_chain`、后调用 `on_prompt_finish` 导致的竞态：改为先在锁内按活跃 `generation` 发布 `completed_generation`/`last_stop`/`last_prompt_error` 并完成 `on_prompt_finish` 回调，最后在 `finally` 中扣减 `in_flight` 并 `notify_all()`；在 `execute_turn()` 中联合 `terminal_state()` 与代际单调守卫读取终态，确保 JSON-RPC 终态错误（含限流）不再漏读为「这轮没有返回可确认的结果」，并保证取消、真正空 `end_turn` 与乱序旧代际相互隔离。仅合入 `main` 并完成全量隔离回归，未改动/部署线上服务与数据库。
+
+- **后台工单状态与隔离检查点验收夹具（2026-12-04 21:26:52 CST）**：
+  1. `project_control.status()` 新增 `sample_status`（区分 `runtime_dir_missing` / `status_missing` / `sample_corrupt` / `sample_stale` / `fresh`）；
+  2. `ops_broker` 新增只读 `project_goal_status`（查询 `pa-project-goal.service` 的 `active_state` / `enabled_state`）并修复 `job_status()` 对 `title`/`status=='completed'` 的读取；
+  3. `qq_chat.reply()` 对「后台任务状态」与「暂停/继续后台任务」接入 `ops_broker` 与只读 `owner_request` 计数，明确区分「监督服务未启用且无工单 / 未启用但队列有积压 / 服务运行中但采样失效 / 快照过期且代理不可达」；
+  4. 新增严格隔离、零副作用的检查点工单验收夹具 `tests/checkpoint_acceptance_fixture.py` 与 `tests/test_checkpoint_acceptance_fixture.py`，验证单张测试工单在步骤边界暂停、恢复后仅执行未完成步骤（第 1 步不重跑）且无关队列工单完全不受影响；仅合入 `main` 并完成全量回归，未重启/改动线上服务。

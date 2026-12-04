@@ -163,6 +163,29 @@ class Conversation:
             if not isinstance(result, dict) or result.get("status") == "idle":
                 return
 
+    def _project_goal_service_state(self):
+        endpoint = os.environ.get("PA_OPS_BROKER_SOCKET", ops_broker.SOCKET)
+        try:
+            res = ops_broker.exchange_broker(endpoint, {"action": "project_goal_status"}, timeout=3)
+            return res if isinstance(res, dict) and res.get("status") == "ok" else None
+        except (OSError, ValueError):
+            return None
+
+    def _pending_work_order_counts(self):
+        if not self.inbox or not Path(self.inbox).is_file():
+            return None
+        try:
+            with closing(sqlite3.connect(Path(self.inbox).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+                rows = db.execute(
+                    "SELECT state,count(*) FROM owner_request WHERE state IN ('queued','claimed','checkpoint_paused') GROUP BY state"
+                ).fetchall()
+            counts = {"queued": 0, "claimed": 0, "checkpoint_paused": 0}
+            for state, count in rows:
+                counts[state] = int(count)
+            return counts
+        except (OSError, sqlite3.Error):
+            return None
+
     def local_view(self, session, command):
         token = uuid4().hex
         with self.view_lock:
@@ -426,6 +449,11 @@ class Conversation:
             except (OSError, ValueError):
                 return "暂时无法确认后台任务状态。原控制指令不会自动重试。"
             if project_action != "status":
+                if result.get("status") == "unavailable":
+                    svc = self._project_goal_service_state()
+                    if isinstance(svc, dict) and svc.get("active_state") in ("inactive", "dead", "failed") \
+                            and svc.get("enabled_state") in ("disabled", "masked", "not-found", "static"):
+                        return "后台工单监督服务（pa-project-goal）当前未启用，未执行暂停/继续操作。"
                 return result.get("detail") or "暂时无法确认控制结果。"
             checkpoint = result.get("checkpoint_state")
             if checkpoint == "waiting_to_pause":
@@ -440,7 +468,21 @@ class Conversation:
                 return "后台当前空闲，没有可暂停的检查点工单。"
             if result.get("state") in {"running", "processing", "paused", "waiting_permission", "editor_busy", "no_recent_activity"}:
                 return "后台终端正在工作或等待操作，当前没有可验证的检查点工单。"
-            return "暂时无法确认后台任务状态。"
+            svc = self._project_goal_service_state()
+            orders = self._pending_work_order_counts()
+            sample = result.get("sample_status")
+            if isinstance(svc, dict) and svc.get("active_state") in ("inactive", "dead", "failed") \
+                    and svc.get("enabled_state") in ("disabled", "masked", "not-found", "static"):
+                pending_orders = sum(orders.values()) if isinstance(orders, dict) else 0
+                if pending_orders == 0:
+                    return "后台工单监督服务（pa-project-goal）当前未启用，且没有待处理或暂停中的后台工单。"
+                return f"后台工单监督服务（pa-project-goal）当前未启用（队列中另有 {pending_orders} 条待处理或暂停工单，当前未在执行）。"
+            if isinstance(svc, dict) and svc.get("active_state") == "active" \
+                    and sample in ("runtime_dir_missing", "status_missing", "sample_stale", "sample_corrupt"):
+                return "后台工单监督服务正在运行，但状态采样已失效（未生成、已过期或不可读），暂时无法确认检查点工单状态。"
+            if sample in ("sample_stale", "sample_corrupt"):
+                return "后台任务状态采样已失效（快照过期或损坏），暂时无法确认后台任务状态。"
+            return "暂时无法确认后台任务状态（监督快照缺失且运维代理不可达）。"
         action = round_control(text) if not images else None
         if action:
             if not self.agent_socket:

@@ -213,6 +213,7 @@ docs/recovery.md
 docs/swe-cost-guard.md
 docs/task-followups.md
 tests/acp_fixture.py
+tests/checkpoint_acceptance_fixture.py
 tests/fake_acp.py
 tests/test_agent_runtime.py
 tests/test_authorized_knowledge_echo.py
@@ -226,6 +227,7 @@ tests/test_bilibili_subtitles.py
 tests/test_brief_offer_addendum.py
 tests/test_caption_expiry_guard.py
 tests/test_caption_review.py
+tests/test_checkpoint_acceptance_fixture.py
 tests/test_context.py
 tests/test_conversation_evidence.py
 tests/test_core.py

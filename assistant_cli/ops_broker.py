@@ -185,6 +185,15 @@ class OpsBroker:
         except (OSError, subprocess.SubprocessError):
             return "unavailable"
 
+    def _unit_enabled(self, unit):
+        if not unit or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", unit):
+            return "invalid"
+        try:
+            res = self._systemctl("is-enabled", unit, timeout=5)
+            return (res.stdout or "").strip() or (res.stderr or "").strip() or ("disabled" if res.returncode else "enabled")
+        except (OSError, subprocess.SubprocessError):
+            return "unavailable"
+
     def _load_jobs(self):
         if not self.jobs_path.is_file():
             return {}
@@ -223,12 +232,12 @@ class OpsBroker:
         inc_path = spec.get("incident_file")
         return {
             "job_id": job_id,
-            "description": spec.get("description", ""),
+            "description": spec.get("description") or spec.get("title") or "",
             "unit": unit,
             "unit_state": self._unit_state(unit) if unit else None,
             "monitor_unit": monitor_unit,
             "monitor_state": self._unit_state(monitor_unit) if monitor_unit else None,
-            "completed": bool(comp_path and Path(comp_path).is_file()),
+            "completed": bool((comp_path and Path(comp_path).is_file()) or spec.get("status") == "completed"),
             "completion_sha": _tail_text(comp_path, 1, 64),
             "incident": _tail_text(inc_path, 2, 300),
             "progress_tail": _tail_text(spec.get("progress_file"), 5, 600),
@@ -300,6 +309,13 @@ class OpsBroker:
         action = req.get("action")
         if action == "host_health":
             return self.host_health()
+        if action == "project_goal_status":
+            return {
+                "status": "ok",
+                "unit": "pa-project-goal.service",
+                "active_state": self._unit_state("pa-project-goal.service"),
+                "enabled_state": self._unit_enabled("pa-project-goal.service"),
+            }
         if action == "jobs_list":
             return self.jobs_list()
         if action == "job_status":

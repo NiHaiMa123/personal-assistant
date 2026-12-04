@@ -288,8 +288,30 @@ def processed_results(root, now=None, max_age=300):
 def status(root=None, now=None):
     root = Path(root or runtime_dir())
     now = int(time.time() if now is None else now)
-    snapshot = _read_json(root / "status.json", 90, now) or {"state": "unavailable", "observed": now}
-    result = {"state": snapshot.get("state", "unavailable"), "observed": snapshot.get("observed", now)}
+    status_path = root / "status.json"
+    if not root.exists():
+        sample_status = "runtime_dir_missing"
+        snapshot = None
+    elif not status_path.exists():
+        sample_status = "status_missing"
+        snapshot = None
+    else:
+        try:
+            raw = _read_bounded_json(status_path)
+        except (OSError, ValueError, TypeError):
+            sample_status = "sample_corrupt"
+            snapshot = None
+        else:
+            observed = raw.get("observed", raw.get("requested", 0))
+            if type(observed) is not int or not 0 <= now - observed <= 90:
+                sample_status = "sample_stale"
+                snapshot = None
+            else:
+                sample_status = "fresh"
+                snapshot = raw
+    snapshot = snapshot or {"state": "unavailable", "observed": now}
+    result = {"state": snapshot.get("state", "unavailable"), "observed": snapshot.get("observed", now),
+              "sample_status": sample_status}
     for key in ("commit", "dirty_files", "empty_replies", "last_tool", "checkpoint_state", "checkpoint_suppressed"):
         if key in snapshot:
             result[key] = snapshot[key]
