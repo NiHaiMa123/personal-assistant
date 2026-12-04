@@ -145,6 +145,7 @@ restore_host() {
         sudo -n install -m 0644 "$tmp/host-backup/qq-bot.py" /opt/personal-assistant/qq-bot.py 2>/dev/null || true
     fi
     sudo -n systemctl daemon-reload 2>/dev/null || true
+    sudo -n systemctl reset-failed pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service 2>/dev/null || true
     sudo -n systemctl restart pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service 2>/dev/null || true
     sudo -n systemctl restart pa-qq.service 2>/dev/null || true
 }
@@ -284,6 +285,10 @@ else
     sudo -n mv -T "$tmp/source" "$release"
     sudo -n chown -R root:root "$release"
 fi
+sudo -n chmod -R u=rwX,go=rX "$release"
+sudo -n -u pa-owner-agent test -r "$release/assistant_cli/agent_runtime.py"
+sudo -n -u pa-brain test -r "$release/assistant_cli/qq_chat.py"
+sudo -n -u pa-qq test -r "$release/assistant_cli/qq_delivery.py"
 
 say "installing unified unit files"
 sudo -n install -m 0644 "$tmp/rendered/pa-owner-agent.service" /etc/systemd/system/pa-owner-agent.service
@@ -314,6 +319,7 @@ done
 sudo -n systemctl reset-failed pa-history-fixture-b5a8cbfbc3b7.service >/dev/null 2>&1 || true
 
 sudo -n systemctl daemon-reload
+sudo -n systemctl reset-failed pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service >/dev/null 2>&1 || true
 sudo -n systemctl enable pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service >/dev/null
 
 say "starting owner agent"

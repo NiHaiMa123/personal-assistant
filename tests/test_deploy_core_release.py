@@ -102,6 +102,13 @@ class CoreReleaseScriptShapeTests(unittest.TestCase):
         ):
             self.assertNotIn(protected, self.text)
 
+    def test_script_makes_immutable_release_readable_to_service_accounts(self):
+        self.assertIn('chmod -R u=rwX,go=rX "$release"', self.text)
+        self.assertIn('-u pa-owner-agent test -r "$release/assistant_cli/agent_runtime.py"', self.text)
+        self.assertIn('-u pa-brain test -r "$release/assistant_cli/qq_chat.py"', self.text)
+        self.assertIn('-u pa-qq test -r "$release/assistant_cli/qq_delivery.py"', self.text)
+        self.assertIn('reset-failed pa-owner-agent.service pa-qq-chat.service pa-qq-delivery.service pa-qq.service', self.text)
+
     def test_script_preserves_private_state_and_credentials(self):
         self.assertIn("would not modify /var/lib/pa-* databases, credentials, owner bindings, or timers", self.text)
         self.assertNotIn("rm -rf /var/lib/pa-", self.text)
