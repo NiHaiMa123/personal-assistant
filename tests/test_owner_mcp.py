@@ -89,6 +89,14 @@ class OwnerMcpTests(unittest.TestCase):
             self.assertFalse(response["result"]["isError"])
             self.assertEqual(json.loads(response["result"]["content"][0]["text"])["status"], "ok")
             self.assertEqual(chat.requests[-1], {"session": SESSION, "tool": "memory", "text": '{"action":"query","query":"写作"}'})
+            memory_schema = next(row["inputSchema"] for row in tools if row["name"] == "memory")
+            self.assertIn("write", memory_schema["properties"]["action"]["enum"])
+            self.assertFalse(memory_schema["additionalProperties"])
+            send_mcp(proc, {"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {
+                "name": "project-message", "arguments": {"instruction": "继续处理项目验收"}}})
+            read_mcp_message(proc)
+            self.assertEqual(chat.requests[-1]["tool"], "project-message")
+            self.assertEqual(chat.requests[-1]["text"], "继续处理项目验收")
             send_mcp(proc, {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
                 "name": "deliver_file", "arguments": {"path": "notes/report.md", "mime": "text/markdown"}}})
             response = read_mcp_message(proc)

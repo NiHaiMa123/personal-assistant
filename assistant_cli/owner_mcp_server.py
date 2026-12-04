@@ -46,28 +46,59 @@ def _any_json(description):
     return {"type": "object", "description": description, "additionalProperties": True}
 
 
+def action_schema(actions, fields):
+    """Action enum plus the complete field vocabulary; the socket validator remains authoritative."""
+    properties = {"action": {"type": "string", "enum": sorted(actions)}}
+    properties.update(fields)
+    return {"type": "object", "properties": properties, "required": ["action"], "additionalProperties": False}
+
+
+STRING = {"type": "string"}
+INTEGER = {"type": "integer"}
+TIME = {"type": ["integer", "string"]}
+MEMORY = action_schema({"query", "write", "forget", "extract"}, {
+    "query": STRING, "limit": INTEGER, "at": TIME, "kind": STRING, "key": STRING, "value": STRING,
+    "role": {"type": "string", "enum": ["baseline", "exception"]}, "valid_from": TIME, "valid_to": TIME,
+    "source_message_id": STRING, "assertion": {"type": "string", "enum": ["owner_statement", "assistant_inference"]},
+    "record_ids": {"type": "array", "items": INTEGER, "maxItems": 20}, "fragment": STRING})
+REMINDERS = action_schema({"create", "list", "preview", "reschedule", "complete", "cancel", "unknown"}, {
+    "task_id": STRING, "title": STRING, "due": TIME, "expected": INTEGER, "reason": STRING})
+SCHEDULE = action_schema({"create", "list", "preview", "edit", "cancel"}, {
+    "schedule_id": STRING, "expected": INTEGER, "kind": STRING, "instruction": STRING,
+    "condition": {"type": "object"}, "notify_scope": STRING, "cron": STRING,
+    "run_at": TIME, "time": STRING, "weekday": STRING, "expression": STRING})
+KNOWLEDGE = action_schema({"query", "record"}, {
+    "topic": STRING, "version": STRING, "kind": STRING, "url": STRING, "published": TIME,
+    "finding": STRING, "signal": STRING, "observed": INTEGER})
+RESET = action_schema({"record", "query"}, {
+    "product": STRING, "cycle": STRING, "event_type": STRING, "post": {"type": "object"}})
+FOLLOW = action_schema({"follow", "unfollow", "seen", "pending"}, {
+    "scope": STRING, "topic": STRING, "product": STRING, "token": STRING, "expires": INTEGER})
+PROJECT_CONTROL = action_schema({"pause", "resume", "status"}, {})
+
+
 TOOLS = [
-    ("memory", "Owner memory write/query/forget maintenance", _any_json("memory action JSON")),
+    ("memory", "Owner memory write/query/forget maintenance", MEMORY),
     ("profile", "Read owner profile packet", _schema({"action": {"type": "string"}, "topic": {"type": "string"}})),
-    ("reminders", "Create, list, update, or cancel reminders", _any_json("reminder action JSON")),
-    ("schedule", "Manage proactive scheduled work", _any_json("schedule action JSON")),
+    ("reminders", "Create, list, update, or cancel reminders", REMINDERS),
+    ("schedule", "Manage proactive scheduled work", SCHEDULE),
     ("brief", "Read today's published daily brief", _schema({})),
-    ("knowledge", "Query or maintain bounded public knowledge", _any_json("knowledge action JSON")),
-    ("reset", "Inspect or write reset announcement state", _any_json("reset action JSON")),
-    ("follow", "Manage followed public sources", _any_json("follow action JSON")),
+    ("knowledge", "Query or maintain bounded public knowledge", KNOWLEDGE),
+    ("reset", "Inspect or write reset announcement state", RESET),
+    ("follow", "Manage followed public sources", FOLLOW),
     ("ops", "Read local service operations summary", _schema({})),
     ("progress", "Read project progress context", _schema({})),
-    ("project-control", "Control the background project runner", _any_json("project control action JSON")),
-    ("project-message", "Send a message to the background project runner", _any_json("project message action JSON")),
-    ("project_control", "Alias of project-control", _any_json("project control action JSON")),
-    ("project_message", "Alias of project-message", _any_json("project message action JSON")),
+    ("project-control", "Control the background project runner", PROJECT_CONTROL),
+    ("project-message", "Send an instruction to the background project runner", _schema({"instruction": {"type": "string", "minLength": 1, "maxLength": 1800}}, ("instruction",))),
+    ("project_control", "Alias of project-control", PROJECT_CONTROL),
+    ("project_message", "Alias of project-message", _schema({"instruction": {"type": "string", "minLength": 1, "maxLength": 1800}}, ("instruction",))),
     ("orders", "List recent owner project orders", _schema({})),
     ("location", "Read latest consented owner phone location", _schema({})),
     ("history", "Search owner QQ history with memory-forget filters", _schema(
         {"query": {"type": "string"}, "since": {"type": "integer"}, "until": {"type": "integer"},
          "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, ("query",))),
     ("deliver_file", "Register a workspace file for QQ delivery", _schema(
-        {"path": {"type": "string"}, "mime": {"type": "string"}, "name": {"type": "string"}}, ("path",))),
+        {"path": {"type": "string"}, "mime": {"type": "string"}, "filename": {"type": "string"}, "name": {"type": "string"}}, ("path",))),
 ]
 ALIASES = {"project_control": "project-control", "project_message": "project-message"}
 
@@ -99,7 +130,7 @@ def validate_tool_input(name, arguments):
         raise ValueError("tool arguments must be an object")
     if name == "history" and set(arguments) - {"query", "since", "until", "limit"}:
         raise ValueError("invalid history arguments")
-    if name == "deliver_file" and set(arguments) - {"path", "mime", "name"}:
+    if name == "deliver_file" and set(arguments) - {"path", "mime", "filename", "name"}:
         raise ValueError("invalid delivery arguments")
     if len(json.dumps(arguments, ensure_ascii=False).encode()) > 65536:
         raise ValueError("tool arguments too large")
@@ -115,13 +146,20 @@ def call_tool(name, arguments, session, chat_socket, agent_socket):
         spec = {"path": path}
         if isinstance(arguments.get("mime"), str):
             spec["mime"] = arguments["mime"]
-        if isinstance(arguments.get("name"), str):
-            spec["filename"] = arguments["name"]
+        filename = arguments.get("filename", arguments.get("name"))
+        if isinstance(filename, str):
+            spec["filename"] = filename
         return unix_exchange(agent_socket, {"session": session, "deliver_file": spec}, timeout=10)
     routed = ALIASES.get(name, name)
     if routed not in {tool for tool, _, _ in TOOLS} and routed not in {"project-control", "project-message"}:
         raise ValueError("unknown tool")
-    text = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
+    if routed == "project-message":
+        instruction = arguments.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 1800:
+            raise ValueError("project-message requires one bounded instruction")
+        text = instruction
+    else:
+        text = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
     result = unix_exchange(chat_socket, {"session": session, "tool": routed, "text": text}, timeout=20)
     if isinstance(result, dict) and "reply" in result:
         reply = result["reply"]
